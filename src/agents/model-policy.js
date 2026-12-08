@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const names = ['codex', 'kimi', 'opencode', 'claude'];
+const names = ['codex', 'kimi', 'opencode', 'claude', 'antigravity'];
 function read(file, project = false) {
   let value;
   try { value = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return {}; throw Error(`Invalid agent policy ${file}: ${e.message}`); }
@@ -51,4 +51,4 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
   if (config.models && (!model || !config.models.includes(model))) throw Error(`Model is not allowed for ${connector}: ${model}`);
   return { connector, agent: connector, executable: global.connectors?.[connector]?.executable };
 }
-module.exports = { resolve };
+module.exports = { resolve, connectorNames: names };

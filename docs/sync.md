@@ -8,9 +8,17 @@ Sync and the broker use `codex app-server proxy`. Originator is process-global i
 
 ## Hooks and eligibility
 
-Only `SessionStart`, `UserPromptSubmit` and `Stop` are used: the first two deliver pending context, Stop captures completed work. There is no per-tool process scan. CLI eligibility is reused while its process identity is unchanged; the initial Windows CIM / Unix ps check can be slower. Broker agents (`SESSION_SYNC_BROKER`), `SESSION_SYNC_EXCLUDE`, noninteractive exec/print sessions and subagents/sidechains are excluded. Codex requires a CLI build supporting these experimental hooks and `additionalContext`.
+Claude and Codex deliver pending context on `SessionStart` and `UserPromptSubmit` and capture completed work on `Stop`. There is no per-tool process scan. CLI eligibility is reused while its process identity is unchanged. The initial Windows CIM / Unix ps check can be slower. Broker agents (`SESSION_SYNC_BROKER`), `SESSION_SYNC_EXCLUDE`, noninteractive exec/print sessions and subagents/sidechains are excluded. Codex requires a CLI build supporting these experimental hooks and `additionalContext`.
 
 Shared-daemon Codex CLI sessions can have `source=vscode` and an inherited `originator`; an explicit per-thread `thread_source=user` identifies user sessions without probing the daemon's process ancestry. New broker threads use `threadSource=agent-kit-broker` and remain excluded. Unmarked legacy CLI sessions still require the interactive process check.
+
+### Antigravity CLI
+
+Enable the hook with `node scripts/agents/sync.js install --antigravity` and remove it with `uninstall --antigravity`. The installer owns the `agent-kit-session-sync` entry in `~/.gemini/config/hooks.json`. The account and conversation database stay under Antigravity's control.
+
+Session sync activates as soon as two enabled CLIs have been used in the same workspace. The third CLI gets a mirror when it joins, and the previous session IDs are retained. For a session started from an umbrella use that same workspace in all CLIs. Antigravity uses the existing Codex-to-Claude profile mapping, or `CLAUDE_CONFIG_DIR` when set.
+
+An Antigravity mirror is reserved via ACP. A local `PreInvocation` hook saves its title and initial text context and terminates before inference. The bootstrap process uses a loopback-only model endpoint. Later turns deliver context through the same hook and capture completed Antigravity prompts and replies on `Stop`. The sync keeps byte offsets and acknowledges injections from transcript markers. ACP workers, ordinary print sessions and child agents are excluded.
 
 ## Context budget and delivery
 

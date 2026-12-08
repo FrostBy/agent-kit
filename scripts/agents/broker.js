@@ -51,7 +51,7 @@ for (let i = 0; i < argv.length; i++) {
   else throw new Error(`unknown arg ${k}`);
 }
 if (!opt.name || !opt.state || (!opt.prompt && !opt.resume)) {
-  console.error('usage: agent-broker --agent codex|kimi|claude|opencode --name X --state DIR --prompt FILE [--cwd DIR] [--model M] [--effort E] [--mode default|plan (codex only)] [--sandbox read-only|workspace-write] [--network] [--search] [--image PNG]... [--idle-min 15] [--kimi-print] [--claude-config-dir DIR]...');
+  console.error('usage: agent-broker --agent codex|kimi|claude|opencode|antigravity --name X --state DIR --prompt FILE [--cwd DIR] [--model M] [--effort E] [--mode default|plan (codex only)] [--sandbox read-only|workspace-write] [--network] [--search] [--image PNG]... [--idle-min 15] [--kimi-print] [--claude-config-dir DIR]...');
   process.exit(2);
 }
 if (!/^[\w-]+$/.test(opt.name)) throw Error('Invalid agent name');
@@ -90,6 +90,7 @@ if (previous?.pid && previous.pid !== process.pid && !['done', 'error'].includes
   if (live) throw Error('Broker state is owned by a live process');
 }
 const state = { ...(previous?.agent === opt.agent ? previous : {}), agent: opt.agent, status: 'starting', turns: previous?.agent === opt.agent ? previous.turns || 0 : 0, pid: process.pid };
+state.platform = process.platform;
 state.connector = opt.connector;
 state.launch = { agent: opt.agent, connector: opt.connector, cwd: opt.cwd, model: opt.model, effort: opt.effort, mode: opt.mode, sandbox: opt.sandbox,
   approvalPolicy: opt.approvalPolicy, network: !!opt.network, search: !!opt.search, idleMin: opt.idleMin, kimiPrint: !!opt.kimiPrint, claudeConfigDirs: opt.claudeConfigDirs };
@@ -102,14 +103,18 @@ if (relative.length >= 3 && relative[0] !== '..' && relative[2] === 'scratchpad'
   });
 }
 // Windows refuses to replace a file another process is reading (hooks and waiters poll it): retry, then write in place.
+const publishStatus = opt.agent === 'antigravity' ? require('../../src/sources/antigravity').publish : null;
+let lastStateWriteAt = 0;
 const save = () => {
   const tmp = `${base}.state.json.${process.pid}.tmp`, file = `${base}.state.json`, text = JSON.stringify(state, null, 2);
   fs.writeFileSync(tmp, text);
   for (let attempt = 0; attempt < 20; attempt++) {
-    try { fs.renameSync(tmp, file); return; }
+    try { fs.renameSync(tmp, file); lastStateWriteAt = Date.now(); publishStatus?.(base, state, process.env); return; }
     catch (error) { if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); }
   }
   fs.rmSync(tmp, { force: true }); fs.writeFileSync(file, text);
+  lastStateWriteAt = Date.now();
+  publishStatus?.(base, state, process.env);
 };
 if (!opt.resume) {
   state.orchestrator = process.env.CODEX_THREAD_ID ? { agent: 'codex', id: process.env.CODEX_THREAD_ID }
@@ -176,7 +181,7 @@ if (sandboxFailure) {
   log(sandboxFailure.message); console.error(sandboxFailure.message); void done('error', 1);
 } else if (opt.agent === 'codex') runCodex();
 else if (opt.agent === 'kimi' && opt.kimiPrint) runKimi();
-else if (['kimi', 'claude', 'opencode'].includes(opt.agent)) runInteractive();
+else if (['kimi', 'claude', 'opencode', 'antigravity'].includes(opt.agent)) runInteractive();
 else throw new Error(`unknown agent ${opt.agent}`);
 if (state.owner) setInterval(() => {
   if (state.ownerPid && !alive(state.ownerPid)) void done('done', 0, 'owner');
@@ -652,6 +657,8 @@ function runInteractive() {
   }
   function poll() {
     if (closing) return;
+    // A renderer on the other platform cannot probe our PID.
+    if (opt.agent === 'antigravity' && running && Date.now() - lastStateWriteAt >= 30000) save();
     for (const value of takeInbox()) {
       lastActivity = Date.now();
       const command = typeof value === 'object' ? value : ['/exit', '/interrupt'].includes(value) ? { v: 1, type: value.slice(1), payload: {} } : null;
@@ -746,7 +753,7 @@ async function runSendWait(mode, args) {
   }
   if (!alive(initial.pid)) {
     if (mode !== 'send') throw Error(`broker.js ${mode}: процесс брокера ${initial.pid} не жив (status ${initial.status})`);
-    if (!(initial.agent === 'codex' ? initial.threadId : ['kimi', 'claude', 'opencode'].includes(initial.agent) && initial.sessionId)) throw Error('broker.js send: процесс не жив; нет сохранённого threadId/sessionId для продолжения');
+    if (!(initial.agent === 'codex' ? initial.threadId : ['kimi', 'claude', 'opencode', 'antigravity'].includes(initial.agent) && initial.sessionId)) throw Error('broker.js send: процесс не жив; нет сохранённого threadId/sessionId для продолжения');
     if (!initial.launch) throw Error('broker.js send: нет сохранённых параметров запуска; перезапустите брокер явно');
     const connector = initial.launch.connector || initial.connector || initial.agent;
     const launch = [__filename, '--resume', '--agent', connector, '--name', sub.name, '--state', dir];

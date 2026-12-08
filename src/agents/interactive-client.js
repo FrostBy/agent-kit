@@ -3,19 +3,26 @@ const { spawn: defaultSpawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const fs = require('node:fs');
 const { questionResult } = require('./mesh');
+
+function antigravityExecutable(env) {
+  const installed = process.platform === 'win32' && env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
+  return env.AGENT_BROKER_ANTIGRAVITY || (installed && fs.existsSync(installed) ? installed : 'agy');
+}
 
 // Both CLIs keep stdin open between turns. Only protocol ACKs have a deadline.
 function connectInteractive({ agent, env = process.env, cwd, sessionId, model, spawn = defaultSpawn,
   onRequest, onUpdate = () => {}, onSession = () => {}, onDisconnect = () => {}, log = () => {}, timeout = 30000 }) {
-  const kimi = agent === 'kimi', acp = kimi || agent === 'opencode';
+  const kimi = agent === 'kimi', antigravity = agent === 'antigravity', acp = kimi || agent === 'opencode' || antigravity;
   const args = acp ? [...(kimi && model ? ['-m', model] : []), 'acp']
     : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--permission-prompt-tool', 'stdio', ...(sessionId ? ['--resume', sessionId] : []), ...(model ? ['--model', model] : [])];
   const childEnv = { ...env, SESSION_SYNC_BROKER: '1' };
   delete childEnv.CODEX_THREAD_ID;
   delete childEnv.CLAUDECODE;
-  const proc = spawn(env[acp ? (kimi ? 'AGENT_BROKER_KIMI' : 'AGENT_BROKER_OPENCODE') : 'AGENT_BROKER_CLAUDE'] || agent, args,
+  const executable = antigravity ? antigravityExecutable(env) : env[`AGENT_BROKER_${agent.toUpperCase()}`] || agent;
+  const proc = spawn(executable, args,
     { env: childEnv, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const pending = new Map();
   let live = true, closed = false, canClose = false, turn, text = '', currentSession = sessionId;
@@ -91,7 +98,8 @@ function connectInteractive({ agent, env = process.env, cwd, sessionId, model, s
       currentSession = session.sessionId || sessionId;
       if (!currentSession) throw Error(`${agent} ACP returned no sessionId`);
       onSession(currentSession);
-      if (!kimi && model) await request('session/set_config_option', { sessionId: currentSession, configId: 'model', value: model });
+      if (antigravity && model) await request('session/set_model', { sessionId: currentSession, modelId: model });
+      else if (!kimi && model) await request('session/set_config_option', { sessionId: currentSession, configId: 'model', value: model });
     } else await request('initialize', { hooks: {}, sdkMcpServers: [] });
   })();
   return {
@@ -185,10 +193,14 @@ function interactiveResult(agent, entry, payload, action) {
 // уходят оркестратору. read-only: записи отклоняем автоматически, остальное — как раньше.
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const NETWORK_TOOLS = new Set(['WebFetch', 'WebSearch']);
-const NETWORK_COMMAND = /\b(?:curl|wget|scp|ssh|ftp|nc)\b/;
+const NETWORK_COMMAND = /\b(?:curl|wget|scp|ssh|ftp|nc)\b/i;
+const ANTIGRAVITY_NETWORK_COMMAND = /\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b|\bgit(?:\.exe)?\s+(?:fetch|pull|push|clone|ls-remote)\b/i;
 function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network } = {}) {
   if (!entry || entry.type !== 'approval' || !['read-only', 'workspace-write'].includes(sandbox) || !cwd) return null;
-  const inside = file => { const rel = path.relative(cwd, path.resolve(file)); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+  const inside = file => {
+    const relative = path.relative(cwd, path.resolve(cwd, file));
+    return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  };
   const p = entry.params || {};
   let write = false, net = false, files = [];
   if (agent === 'claude') {
@@ -202,8 +214,20 @@ function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network } = {}
     const text = content.map(c => c.content?.text ?? c.text ?? '').join(' ');
     write = /(?:^|\s)(?:edit|write|multiedit|notebookedit)(?:\s|$)/i.test(title);
     net = /webfetch|websearch/i.test(`${title} ${text}`) || NETWORK_COMMAND.test(text);
+    if (agent === 'antigravity') {
+      const tool = p.toolCall;
+      write ||= ['edit', 'delete', 'move'].includes(tool?.kind) || /\b(?:write_file|edit_file|delete_file|move_file)\b/i.test(title);
+      net ||= tool?.kind === 'fetch' || /\b(?:read_url|search_web)\b/i.test(title);
+      if (tool?.kind === 'execute' || tool?.name === 'run_command' || typeof tool?.rawInput?.CommandLine === 'string') {
+        const command = [title, text, tool.rawInput?.CommandLine, tool.args?.CommandLine].filter(value => typeof value === 'string').join(' ');
+        net ||= NETWORK_COMMAND.test(command) || ANTIGRAVITY_NETWORK_COMMAND.test(command);
+      }
+    }
     if (write) {
       files = content.flatMap(c => [c.path, ...(Array.isArray(c.locations) ? c.locations : []).map(l => l?.path ?? l)]).filter(v => typeof v === 'string');
+      if (agent === 'antigravity' && Array.isArray(p.toolCall?.locations)) {
+        files.push(...p.toolCall.locations.map(location => location?.path).filter(value => typeof value === 'string'));
+      }
       for (const c of content) {
         for (const match of (c.content?.text ?? c.text ?? '').matchAll(/\b(?:Writing|Editing|Creating) ["'“‘`]?(.+?)(?=\.{3}|…|["'”’`\r\n]|$)/g)) {
           const name = match[1].trim();
@@ -217,4 +241,4 @@ function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network } = {}
   if (net) return network ? 'approve' : null;
   return 'approve';
 }
-module.exports = { connectInteractive, interactiveRequest, interactiveResult, interactiveSandboxDecision };
+module.exports = { connectInteractive, antigravityExecutable, interactiveRequest, interactiveResult, interactiveSandboxDecision };

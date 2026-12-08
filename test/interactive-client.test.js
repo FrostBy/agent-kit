@@ -56,6 +56,29 @@ test('ACP keeps requests open, completes from prompt result, cancels and loads t
   f.send({ id: prompt.id, result: { stopReason: 'cancelled' } });
   assert.deepEqual(await done, { text: 'done', status: 'interrupted' });
 });
+
+test('Antigravity native write permissions honor sandbox boundaries and network policy', () => {
+  const cwd = path.resolve('antigravity-workspace');
+  const decide = (toolCall, sandbox = 'workspace-write', network = false) => interactiveSandboxDecision('antigravity',
+    interactiveRequest('antigravity', { method: 'session/request_permission', params: { toolCall } }), { cwd, sandbox, network });
+  assert.equal(decide({ title: 'write_file', locations: [{ path: path.join(cwd, 'inside.txt') }] }), 'approve');
+  assert.equal(decide({ title: 'write_file', locations: [{ path: 'inside.txt' }] }), 'approve');
+  assert.equal(decide({ title: 'write_file', locations: [{ path: '../outside.txt' }] }), null);
+  assert.equal(decide({ title: 'write_file', locations: [{ path: path.resolve(cwd, '../outside.txt') }] }), null);
+  assert.equal(decide({ title: 'Apply changes', kind: 'edit' }, 'read-only'), 'deny');
+  assert.equal(decide({ title: 'delete_file' }, 'read-only'), 'deny');
+  assert.equal(decide({ title: 'read_url' }), null);
+  assert.equal(decide({ title: 'read_url' }, 'workspace-write', true), 'approve');
+  for (const call of [
+    { kind: 'execute', title: 'Fetch test fixture', rawInput: { CommandLine: 'curl https://example.invalid' } },
+    { kind: 'execute', title: 'Invoke-WebRequest https://example.invalid' },
+    { name: 'run_command', args: { CommandLine: 'git fetch' } },
+  ]) {
+    assert.equal(decide(call), null);
+    assert.equal(decide(call, 'workspace-write', true), 'approve');
+  }
+  assert.equal(decide({ kind: 'execute', rawInput: { CommandLine: 'git status --short' } }), 'approve');
+});
 test('Claude keeps stdin open after result and routes can_use_tool, answers, denial and interrupt', async t => {
   const f = fixture(t, 'claude'); await f.client.ready;
   assert(f.args().includes('--resume')); assert(!f.args().includes('--dangerously-skip-permissions'));
@@ -96,11 +119,20 @@ test('owner observer routes busy/idle on the same thread and stays passive to se
     } };
   } });
   await owner.ready;
-  await owner.deliver({ id: 'one', from: 'worker', type: 'question', payload: { questions: [] }, summary: 'Q' }, dir);
+  await owner.deliver({ id: 'one', from: 'worker', type: 'approval', requestId: 'shell-request',
+    payload: { toolCall: { rawInput: { CommandLine: 'full command recorded in log' } } }, summary: `git diff ${'long argument '.repeat(30)}` }, dir);
   busy = false;
-  await owner.deliver({ id: 'two', from: 'worker', type: 'turn.completed', payload: {}, summary: 'done' }, dir);
-  assert.equal(calls.find(c => c.method === 'turn/steer').params.expectedTurnId, 'active');
-  assert.equal(calls.find(c => c.method === 'turn/start').params.threadId, 'owner');
+  await owner.deliver({ id: 'two', from: 'worker', type: 'turn.completed', payload: { turnNumber: 3 }, summary: 'done' }, dir);
+  const approval = calls.find(c => c.method === 'turn/steer').params;
+  assert.equal(approval.expectedTurnId, 'active');
+  const [preview, details] = approval.input[0].text.split('\n');
+  assert.match(preview, /^\[mesh\] worker approval: git diff .*…$/);
+  assert.ok(preview.length < 125);
+  assert.match(details, /shell-request .*worker\.events\.jsonl/);
+  assert.doesNotMatch(approval.input[0].text, /rawInput|full command recorded/);
+  const completion = calls.find(c => c.method === 'turn/start').params;
+  assert.equal(completion.threadId, 'owner');
+  assert.match(completion.input[0].text, /worker\.history\.md \(turn 3\)$/);
   assert(calls.filter(c => c.method === 'thread/resume').every(c => Object.keys(c.params).length === 1));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.mesh-events.cursor.json'))).delivered, ['one', 'two']);
   owner.close();
@@ -161,7 +193,7 @@ test('Kimi owner must be live in this web server; cold sessions are never adopte
 });
 
 
-test('OpenCode ACP starts or resumes, sets model and handles conversation, permissions and cancellation', async () => {
+for (const agent of ['opencode', 'antigravity']) test(`${agent} ACP starts or resumes, sets model and handles conversation, permissions and cancellation`, async () => {
   for (const sessionId of [undefined, 'saved-session']) {
     const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), killed: false, kill() { this.killed = true; } });
     const writes = [], requests = [], sessions = [], updates = [];
@@ -171,13 +203,15 @@ test('OpenCode ACP starts or resumes, sets model and handles conversation, permi
       if (msg.id && msg.method !== 'session/prompt') queueMicrotask(() => send({ id: msg.id,
         result: msg.method === 'initialize' ? { agentCapabilities: { loadSession: true } } : { sessionId: 'saved-session' } }));
     });
-    const client = connectInteractive({ agent: 'opencode', cwd: '/project', sessionId, model: 'provider/model',
-      env: { AGENT_BROKER_OPENCODE: 'custom-opencode' },
-      spawn(exe, args) { assert.equal(exe, 'custom-opencode'); assert.deepEqual(args, ['acp']); return proc; },
+    const client = connectInteractive({ agent, cwd: '/project', sessionId, model: 'provider/model',
+      env: { [`AGENT_BROKER_${agent.toUpperCase()}`]: 'custom-acp' },
+      spawn(exe, args, options) { assert.equal(exe, 'custom-acp'); assert.deepEqual(args, ['acp']); assert.equal(options.env.SESSION_SYNC_BROKER, '1'); return proc; },
       onSession: id => sessions.push(id), onRequest: msg => requests.push(msg), onUpdate: msg => updates.push(msg) });
     await client.ready;
-    assert.deepEqual(writes.map(m => m.method), ['initialize', sessionId ? 'session/load' : 'session/new', 'session/set_config_option']);
-    assert.deepEqual(writes[2].params, { sessionId: 'saved-session', configId: 'model', value: 'provider/model' });
+    assert.deepEqual(writes.map(m => m.method), ['initialize', sessionId ? 'session/load' : 'session/new', agent === 'antigravity' ? 'session/set_model' : 'session/set_config_option']);
+    assert.deepEqual(writes[2].params, agent === 'antigravity'
+      ? { sessionId: 'saved-session', modelId: 'provider/model' }
+      : { sessionId: 'saved-session', configId: 'model', value: 'provider/model' });
     assert.deepEqual(sessions, ['saved-session']);
     assert(!writes.some(m => m.method === 'session/prompt'));
     const done = client.prompt('hello'); await new Promise(r => setImmediate(r));
@@ -197,7 +231,7 @@ test('OpenCode ACP starts or resumes, sets model and handles conversation, permi
   }
 });
 
-test('OpenCode ACP reports unsupported session loading and disconnects pending prompts', async () => {
+for (const agent of ['opencode', 'antigravity']) test(`${agent} ACP reports unsupported session loading and disconnects pending prompts`, async () => {
   for (const canLoad of [false, true]) {
     const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
     const disconnects = [];
@@ -206,21 +240,21 @@ test('OpenCode ACP reports unsupported session loading and disconnects pending p
       if (msg.id && msg.method !== 'session/prompt') queueMicrotask(() => proc.stdout.write(JSON.stringify({ id: msg.id,
         result: msg.method === 'initialize' ? { agentCapabilities: { loadSession: canLoad } } : { sessionId: 'saved-session' } }) + '\n'));
     });
-    const client = connectInteractive({ agent: 'opencode', cwd: '/project', sessionId: 'saved-session', spawn: () => proc, onDisconnect: reason => disconnects.push(reason) });
-    if (!canLoad) await assert.rejects(client.ready, /opencode ACP cannot load sessions/);
+    const client = connectInteractive({ agent, cwd: '/project', sessionId: 'saved-session', spawn: () => proc, onDisconnect: reason => disconnects.push(reason) });
+    if (!canLoad) await assert.rejects(client.ready, new RegExp(`${agent} ACP cannot load sessions`));
     else {
       await client.ready;
       const done = client.prompt('hello'); await new Promise(r => setImmediate(r));
       proc.emit('exit', 1);
-      await assert.rejects(done, /opencode exited/);
-      assert.deepEqual(disconnects, ['opencode exited (1)']);
+      await assert.rejects(done, new RegExp(`${agent} exited`));
+      assert.deepEqual(disconnects, [`${agent} exited (1)`]);
     }
     await client.close();
   }
 });
 
 
-test('OpenCode closes its session only when initialize advertises close', async () => {
+for (const agent of ['opencode', 'antigravity']) test(`${agent} closes its session only when initialize advertises close`, async () => {
   for (const close of [false, true]) {
     const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
     const methods = [];
@@ -229,7 +263,7 @@ test('OpenCode closes its session only when initialize advertises close', async 
       queueMicrotask(() => proc.stdout.write(JSON.stringify({ id: msg.id, result: msg.method === 'initialize'
         ? { agentCapabilities: { sessionCapabilities: close ? { close: {} } : {} } } : { sessionId: 'saved-session' } }) + '\n'));
     });
-    const client = connectInteractive({ agent: 'opencode', cwd: '/project', spawn: () => proc });
+    const client = connectInteractive({ agent, cwd: '/project', spawn: () => proc });
     await client.ready; await client.close();
     assert.equal(methods.includes('session/close'), close);
   }

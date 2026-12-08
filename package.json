@@ -1,7 +1,7 @@
 {
   "name": "agent-kit",
   "version": "0.6.10",
-  "description": "Agent kit for Claude Code and Codex CLI: one dependency-free statusline for both, Codex patches and faster Codex voice.",
+  "description": "Agent kit for Claude Code, Codex CLI, and Antigravity CLI with a shared statusline, session sync, an agent broker, and Codex patches.",
   "bin": {
     "agent-kit": "statusline.js",
     "agent-statusline": "statusline.js",
@@ -48,6 +48,7 @@
     "openai",
     "claude",
     "claude-code",
+    "antigravity",
     "statusline",
     "status-line",
     "anthropic",

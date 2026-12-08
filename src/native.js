@@ -1,5 +1,5 @@
 'use strict';
-const { render, renderLines } = require('./render');
+const { loadData, renderLines } = require('./render');
 const { byId, optsFor } = require('./widgets');
 const { detectLang } = require('./i18n');
 const { stripVTControlCharacters } = require('util');
@@ -51,18 +51,21 @@ async function renderNative(snapshot, config, now = Date.now(), sources = {}) {
     lines: config.lines.map((line) => line.filter((item) => (typeof item === 'string' ? item : item?.id) !== 'mode')),
     widgets: { ...config.widgets, context: { ...config.widgets?.context, ...(cw.used_tokens == null ? { used: false, left: false } : {}) } } };
   const [mode] = renderLines({ ...cfg, lines: [['mode']] }, { in: input, now });
-  let rows = renderLines(cfg, { in: input, now, transcript: activity });
+  const data = await loadData(input, cfg, now, { ...sources, usage: () => null, today: () => null, plan: () => null, transcript: () => activity });
+  const withoutGit = { ...data, git: null };
+  let rows = renderLines(cfg, withoutGit);
   const alert = activity?.agent_attention[0];
   if (alert && rows.map(stripVTControlCharacters).some((line) => line.includes(`${alert.name} ${alert.label}`) && line.length > (snapshot.columns || 80) - 4)) {
     cfg.widgets.subagents = { ...config.widgets?.subagents, attentionRows: true };
-    rows = renderLines(cfg, { in: input, now, transcript: activity });
+    rows = renderLines(cfg, withoutGit);
   }
   const rowBudget = Math.min(32, Math.max(mode ? 2 : 1, (snapshot.rows || 24) - 8));
-  const maxLines = Math.min(rowBudget - (mode ? 2 : 0),
-    Number.isFinite(config.maxLines) ? Math.max(1, Math.floor(config.maxLines)) : 4);
+  const baseLines = Number.isFinite(config.maxLines) ? Math.max(1, Math.floor(config.maxLines)) : 4;
+  const workerLines = data.antigravity?.agents?.length || 0;
+  const maxLines = Math.min(rowBudget - (mode ? 2 : 0), baseLines + workerLines);
   const available = Math.max(1, Math.min(maxLines, rowBudget - (mode ? 2 : 0) - Number(!!cfg.gapAfter)) - rows.length - 1);
   cfg.widgets.git = { ...config.widgets?.git, max: Math.min(optsFor(byId.git, cfg).max, available) };
-  const lines = (await render(input, cfg, now, { ...sources, usage: () => null, today: () => null, plan: () => null, transcript: () => activity })).slice(0, maxLines);
+  const lines = renderLines(cfg, data).slice(0, maxLines);
   // Codex discards empty stdout lines; blank braille preserves the mode spacer.
   if (mode) lines.push('\u2800', mode);
   if (cfg.gapAfter && lines.length && lines.length < rowBudget) lines.push('\u2800');

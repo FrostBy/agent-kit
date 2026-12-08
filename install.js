@@ -11,6 +11,8 @@ const VOICE_KEY = 'experimental_realtime_ws_backend_prompt';
 function items(platform = process.platform, manifest = readManifest()) {
   return [
     { id: 'claude', label: 'Claude statusline', available: true, dependencies: [] },
+    { id: 'antigravity', label: 'Antigravity CLI statusline', available: true, optional: true, dependencies: [] },
+    { id: 'antigravity-sync', label: 'Antigravity CLI session sync hook', available: true, optional: true, dependencies: [] },
     { id: 'broker', label: 'Agent broker', available: true, optional: true, dependencies: [] },
     { id: 'sync', label: 'Session sync (experimental)', available: true, optional: true, dependencies: [] },
     ...manifest.features.map(f => ({ id: f.id, label: `Codex: ${f.description.en}`, available: platform === 'win32', dependencies: f.dependencies })),
@@ -170,15 +172,20 @@ async function main(args = process.argv.slice(2), {
   if (!selection.selected.length) { log('Nothing selected.'); return; }
   const childOpts = { cwd: ROOT, env, stdio: 'inherit' };
   if (selection.selected.some(item => item.id === 'claude')) exec(process.execPath, [path.join(ROOT, 'statusline.js'), '--install'], childOpts);
+  if (selection.selected.some(item => item.id === 'antigravity')) {
+    const home = env.HOME || env.USERPROFILE || os.homedir();
+    require('./src/antigravity').configureStatusline({ dir: path.join(home, '.gemini', 'antigravity-cli'), log });
+  }
   if (selection.features.length) {
     exec(process.execPath, [path.join(ROOT, 'scripts/codex/cli.js'), 'build', '--features', selection.features.map(f => f.id).join(',')], childOpts);
     exec(process.execPath, [path.join(ROOT, 'scripts/codex/cli.js'), 'install'], childOpts);
   }
   if (selection.selected.some(item => item.id === 'broker')) {
     require('./scripts/agents/mesh-hook').configure({ env, log });
-    log(`Agent broker: node "${path.join(ROOT, 'scripts/agents/broker.js')}" --agent codex|kimi|opencode|claude --name NAME --state DIR --prompt FILE`);
+    log(`Agent broker: node "${path.join(ROOT, 'scripts/agents/broker.js')}" --agent codex|kimi|opencode|claude|antigravity --name NAME --state DIR --prompt FILE`);
   }
   if (selection.selected.some(item => item.id === 'sync')) require('./src/sync/install').configure({ env, log });
+  if (selection.selected.some(item => item.id === 'antigravity-sync')) require('./src/sync/install').configureAntigravity({ env, log });
   if (selection.selected.some(item => item.id === 'voice')) await configureVoice({ env, yes: opts.yes, confirm: tty ? ask : undefined, log });
 }
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

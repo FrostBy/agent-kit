@@ -12,4 +12,6 @@ The broker rechecks policy for new `send` messages and before executing a turn o
 
 Selection follows priority without detecting subscriptions or automatically falling back after an error.
 
+Antigravity is available as `--agent antigravity` and uses the native `agy acp` executable. Add `antigravity` to `priority` to select it automatically, or select it explicitly while retaining the default priority. Its optional `models` allowlist follows the same global → umbrella → repository restrictions. Model IDs come from your Antigravity installation and policy; the broker contains no fixed Antigravity model catalog. Set `connectors.antigravity.executable` globally or `AGENT_BROKER_ANTIGRAVITY` in the environment to override the executable. On Windows, the default lookup also finds `%LOCALAPPDATA%/agy/bin/agy.exe`.
+
 The global connector can set `executable` to a native binary path, useful for npm-installed CLIs on Windows. Project policies cannot change executables. An explicit `AGENT_BROKER_OPENCODE` environment override takes precedence. OpenCode uses the V2 ACP protocol; no Console provider or API key is added to Codex.

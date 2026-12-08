@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 'use strict';
 const { hook } = require('../../src/sync');
-const { configure } = require('../../src/sync/install');
+const { configure, configureAntigravity } = require('../../src/sync/install');
 async function main() {
   const [command, kind, identity] = process.argv.slice(2);
-  if (command === 'install' || command === 'uninstall') { configure({ remove: command === 'uninstall', wsl: kind === '--wsl' }); return; }
-  if (command !== 'hook' || !['claude', 'codex'].includes(kind)) throw Error('Usage: sync.js hook claude|codex | install [--wsl] | uninstall');
+  if (command === 'install' || command === 'uninstall') {
+    const remove = command === 'uninstall';
+    if (kind === '--antigravity') configureAntigravity({ remove });
+    else configure({ remove, wsl: kind === '--wsl' });
+    return;
+  }
+  if (command !== 'hook' || !['claude', 'codex', 'antigravity'].includes(kind)) throw Error('Usage: sync.js hook claude|codex|antigravity | install [--wsl|--antigravity] | uninstall [--antigravity]');
   let stdin = '';
   for await (const chunk of process.stdin) stdin += chunk;
   // Only the WSL launcher can inspect the Linux Claude parent process.

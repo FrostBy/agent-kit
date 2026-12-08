@@ -6,8 +6,9 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
+const { PassThrough } = require('node:stream');
 const { configuration, hook, eligible, extract, incremental, withConfig, write, hookConfigs, rows } = require('../src/sync');
-const { configure } = require('../src/sync/install');
+const { configure, configureAntigravity } = require('../src/sync/install');
 const { slug, activated, projectPaths } = require('../src/sync/activation');
 const opts = { env: {}, interactive: async () => true };
 const jsonl = records => records.map(JSON.stringify).join('\n') + '\n';
@@ -77,6 +78,169 @@ async function fixture(t) {
   const archive = async () => (await fs.readFile(path.join(config.stateDir, `${(await pair()).id}.events`), 'utf8')).trim().split('\n').map(JSON.parse);
   return { root, env, config, id, file, input, registry, pair, append, archive };
 }
+
+const agyRecord = (step_index, source, type, content) => ({ step_index, source, type, content, status: 'DONE' });
+const agyInput = (cwd, id, actualCwd = cwd, hookEventName = 'PreInvocation') => ({ conversationId: id, rootConversationId: id,
+  cwd: actualCwd, workspacePaths: [cwd], hookEventName, invocationNum: 0, fullyIdle: true });
+const agyTranscript = (config, id) => path.join(config.antigravityHome, 'brain', id, '.system_generated', 'logs', 'transcript_full.jsonl');
+
+test('Antigravity mirrors an existing pair automatically, preserves compaction, and syncs each way without echo', async t => {
+  const f = await fixture(t), { config } = f;
+  const id = randomUUID(), cwd = path.join(config.cwd, 'nested-repo');
+  const file = agyTranscript(config, id);
+  const options = { ...opts, env: f.env, connectCodex: config.connectCodex, versions: config.versions };
+  const input = hookEventName => ({ ...agyInput(config.cwd, id, cwd, hookEventName), transcriptPath: file });
+  await fs.mkdir(cwd, { recursive: true });
+  await fs.writeFile(f.file, jsonl([c(f.id, 'Original Claude context')]));
+  await hook('claude', f.input(), config, options);
+  const initial = await f.pair();
+  assert.equal(initial.antigravity, undefined);
+  await f.append(initial.codex.file, [{ type: 'compacted', payload: { message: 'Codex compact checkpoint', replacement_history: [x('Codex key history').payload] } }]);
+  configureAntigravity({ env: f.env, log() {} });
+  await fs.mkdir(path.join(config.antigravityHome, 'cache'), { recursive: true });
+  await fs.writeFile(path.join(config.antigravityHome, 'cache', 'last_conversations.json'), JSON.stringify({ [config.cwd]: randomUUID() }));
+  const physicalBrain = path.join(f.root, 'actual-antigravity-brain');
+  await fs.mkdir(physicalBrain);
+  await fs.symlink(physicalBrain, path.join(config.antigravityHome, 'brain'), process.platform === 'win32' ? 'junction' : 'dir');
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  let created = 0, bootstraps = 0;
+  options.connectAntigravity = ({ onSession, cwd }) => ({ ready: Promise.resolve().then(() => { assert.equal(cwd, config.cwd); created++; onSession(id); }), async close() {} });
+  options.runAntigravity = (_, args, { env }, done) => {
+    const stdin = new PassThrough();
+    let request = '';
+    stdin.on('data', chunk => { request += chunk; });
+    stdin.on('end', async () => {
+      try {
+        bootstraps++;
+        assert.equal(args[1], id);
+        assert.equal(env.GOOGLE_GEMINI_BASE_URL, 'http://127.0.0.1:0');
+        assert.equal(env.SESSION_SYNC_SEED_STATE_DIR, config.stateDir);
+        assert.equal(env.SESSION_SYNC_SEED_CWD, config.cwd);
+        const title = JSON.parse(request).message.content;
+        assert.match(title, /Original Claude context · Claude/);
+        const output = await hook('antigravity', { ...input(), cwd: config.cwd }, undefined, { env });
+        assert.equal(output.terminationBehavior, 'terminate');
+        const text = output.injectSteps[0].userMessage;
+        assert.match(text, /Original Claude context/);
+        assert.match(text, /Codex compact checkpoint[\s\S]+Codex key history/);
+        await fs.writeFile(file, jsonl([agyRecord(0, 'USER_EXPLICIT', 'USER_INPUT', title), agyRecord(1, 'SYSTEM_SDK', 'USER_INPUT', text)]));
+        done(Object.assign(Error('simulated lost bootstrap reply'), { code: 1 }));
+      } catch (error) { done(error); }
+    });
+    return { stdin };
+  };
+  await hook('claude', f.input(), config, options);
+  assert.equal((await f.pair()).antigravity.seeded, false);
+  await hook('claude', f.input(), config, options);
+  assert.equal((await f.pair()).antigravity.seeded, true);
+  assert.equal(created, 1);
+  assert.equal(bootstraps, 1);
+  assert.equal(await hook('antigravity', input(), undefined, options), null);
+  assert.equal(await hook('antigravity', { ...input(), invocationNum: 1 }, undefined, options), null);
+  await f.append(file, [agyRecord(2, 'USER_EXPLICIT', 'USER_INPUT', '<USER_REQUEST>\nAntigravity asks something\n</USER_REQUEST>\n<ADDITIONAL_METADATA>hidden</ADDITIONAL_METADATA>'),
+    agyRecord(3, 'MODEL', 'PLANNER_RESPONSE', 'Native Antigravity reply')]);
+  assert.equal(await hook('antigravity', input('Stop'), undefined, { ...options, env: { ...f.env, SESSION_SYNC_BROKER: '1' } }), null);
+  assert.ok(!(await f.archive()).some(row => row.text === 'Native Antigravity reply'));
+  await hook('antigravity', input('Stop'), undefined, options);
+  for (const kind of ['claude', 'codex']) {
+    const output = await hook(kind, f.input(kind, initial[kind], 'SessionStart'), config, options);
+    assert.match(output.hookSpecificOutput.additionalContext, /Antigravity asks something[\s\S]+Native Antigravity reply/);
+    assert.doesNotMatch(output.hookSpecificOutput.additionalContext, /ADDITIONAL_METADATA/);
+  }
+  assert.equal(await hook('antigravity', input(), undefined, { ...options, cliIdentity: 'new-native-process' }), null);
+  assert.equal((await f.registry()).pairs.length, 1);
+  const paired = await f.pair();
+  assert.equal(paired.claude.id, initial.claude.id);
+  assert.equal(paired.codex.id, initial.codex.id);
+  assert.equal(paired.antigravity.cursor.offset, (await fs.stat(file)).size);
+  const agyEvents = (await f.archive()).filter(row => row.origin === 'antigravity');
+  assert.deepEqual(agyEvents.map(row => row.text), ['Antigravity asks something', 'Native Antigravity reply']);
+  await assert.rejects(hook('antigravity', { ...input(), transcriptPath: f.file }, undefined, options), /Invalid Antigravity transcript path/);
+});
+
+test('Antigravity seed uses the actual shared checkpoint and raw launch directory', async t => {
+  const f = await fixture(t), { config } = f;
+  const workHome = path.join(f.root, 'work-profile');
+  await fs.mkdir(workHome);
+  await fs.symlink(config.claudeProjectsDir, path.join(workHome, 'projects'), process.platform === 'win32' ? 'junction' : 'dir');
+  const id = randomUUID(), pairId = randomUUID();
+  const endpoint = { id, mirror: true, seeded: false, seedContext: 'shared paired context' };
+  await fs.mkdir(config.stateDir, { recursive: true });
+  await fs.writeFile(path.join(config.stateDir, 'pairs.json'), JSON.stringify({ version: 3, pairs: [{ id: pairId, antigravity: id }] }));
+  await fs.writeFile(path.join(config.stateDir, `${pairId}.json`), JSON.stringify({ id: pairId, antigravity: endpoint }));
+  const childEnv = { ...f.env, CLAUDE_CONFIG_DIR: workHome, SESSION_SYNC_ANTIGRAVITY_SEED: id,
+    SESSION_SYNC_SEED_STATE_DIR: config.stateDir, SESSION_SYNC_SEED_CWD: config.cwd };
+  const input = { ...agyInput(f.root, id, config.cwd), transcriptPath: agyTranscript(config, id) };
+  const result = await hook('antigravity', input, undefined, { env: childEnv });
+  assert.equal(result.terminationBehavior, 'terminate');
+  assert.match(result.injectSteps[0].userMessage, /shared paired context/);
+  assert.deepEqual(await hook('antigravity', { ...input, cwd: f.root }, undefined, { env: childEnv }), { terminationBehavior: 'terminate' });
+  assert.deepEqual(await hook('antigravity', input, undefined, { env: { ...childEnv, SESSION_SYNC_SEED_STATE_DIR: path.join(f.root, 'outside') } }), { terminationBehavior: 'terminate' });
+  assert.deepEqual(await hook('antigravity', input, undefined, { env: { ...childEnv, SESSION_SYNC_SEED_STATE_DIR: 'relative' } }), { terminationBehavior: 'terminate' });
+  assert.deepEqual(await hook('antigravity', input, undefined, { env: { ...childEnv, SESSION_SYNC_ANTIGRAVITY_SEED: randomUUID() } }), { terminationBehavior: 'terminate' });
+});
+
+test('Antigravity refuses a mirror transcript redirected outside its brain root', async t => {
+  const f = await fixture(t), { config } = f;
+  const id = randomUUID();
+  await fs.writeFile(f.file, jsonl([c(f.id, 'Original context')]));
+  await hook('claude', f.input(), config, { ...opts, env: f.env, connectCodex: config.connectCodex, versions: config.versions });
+  configureAntigravity({ env: f.env, log() {} });
+  await fs.mkdir(path.join(config.antigravityHome, 'cache'), { recursive: true });
+  await fs.writeFile(path.join(config.antigravityHome, 'cache', 'last_conversations.json'), JSON.stringify({ [config.cwd]: randomUUID() }));
+  const brain = path.join(config.antigravityHome, 'brain');
+  const outside = path.join(f.root, 'redirected');
+  await fs.mkdir(brain, { recursive: true });
+  await fs.mkdir(outside);
+  await fs.symlink(outside, path.join(brain, id), process.platform === 'win32' ? 'junction' : 'dir');
+  let started = 0;
+  await hook('claude', f.input(), config, { ...opts, env: f.env, connectCodex: config.connectCodex, versions: config.versions,
+    connectAntigravity: ({ onSession }) => ({ ready: Promise.resolve().then(() => onSession(id)), async close() {} }),
+    runAntigravity: () => { started++; throw Error('bootstrap must not run'); } });
+  assert.equal(started, 0);
+  assert.match(await fs.readFile(path.join(config.stateDir, 'sync.log'), 'utf8'), /Antigravity seed transcript path changed/);
+});
+
+test('starting in Antigravity creates a Claude mirror and adds Codex when its project is registered', async t => {
+  const f = await fixture(t), { config } = f;
+  const id = randomUUID(), file = agyTranscript(config, id);
+  const configFile = path.join(config.codexHome, 'config.toml');
+  const toml = await fs.readFile(configFile, 'utf8');
+  await fs.unlink(configFile);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, jsonl([agyRecord(0, 'USER_EXPLICIT', 'USER_INPUT', 'Started in Antigravity'), agyRecord(1, 'MODEL', 'PLANNER_RESPONSE', 'Antigravity context')]));
+  const input = { ...agyInput(config.cwd, id, config.cwd, 'Stop'), transcriptPath: file };
+  const options = { ...opts, env: f.env, connectCodex: config.connectCodex, versions: config.versions };
+  await hook('antigravity', input, config, options);
+  const first = await f.pair();
+  assert.equal(first.antigravity.id, id);
+  assert.equal(first.codex, undefined);
+  assert.match(await fs.readFile(first.claude.file, 'utf8'), /Started in Antigravity · Antigravity/);
+  await fs.writeFile(configFile, toml);
+  await hook('antigravity', input, config, options);
+  const now = await f.pair();
+  assert.equal((await f.registry()).pairs.length, 1);
+  assert.equal(now.claude.id, first.claude.id);
+  assert.equal(now.codex.seeded, true);
+  assert.match(await fs.readFile(now.codex.file, 'utf8'), /Antigravity context/);
+});
+
+test('Antigravity sync installer preserves unrelated hooks and removes only its own', async t => {
+  const { config, env } = await fixture(t);
+  const folder = path.join(path.dirname(config.antigravityHome), 'config');
+  const file = path.join(folder, 'hooks.json');
+  const original = { custom: { enabled: false } };
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(file, JSON.stringify(original));
+  const options = { env, log() {} };
+  assert.equal(configureAntigravity(options), 1);
+  const installed = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.deepEqual(installed.custom, original.custom);
+  assert.match(installed['agent-kit-session-sync'].PreInvocation[0].command, /hook antigravity$/);
+  assert.equal(configureAntigravity(options), 0);
+  assert.equal(configureAntigravity({ ...options, remove: true }), 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), original);
+});
 
 test('Claude launched in an umbrella keeps the same mirror when changing repositories', async t => {
   const f = await fixture(t), { config, id } = f;

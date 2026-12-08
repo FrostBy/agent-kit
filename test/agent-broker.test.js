@@ -809,22 +809,22 @@ test('owner death exits a running broker and SessionEnd exits both running agent
   }
 });
 
-test('opencode uses interactive client and restores model and cwd on resume', async t => {
-  const f = fixture(t, 'opencode'), config = path.join(f.root, '.config', 'agent-kit');
-  const executable = path.join(f.root, 'native-opencode.exe');
-  fs.mkdirSync(config, { recursive: true }); fs.writeFileSync(path.join(config, 'agents.json'), JSON.stringify({ connectors: { opencode: { enabled: true, models: ['model-one'], executable } } }));
+for (const agent of ['opencode', 'antigravity']) test(`${agent} uses interactive client and restores model and cwd on resume`, async t => {
+  const f = fixture(t, agent), config = path.join(f.root, '.config', 'agent-kit');
+  const executable = path.join(f.root, `native-${agent}.exe`);
+  fs.mkdirSync(config, { recursive: true }); fs.writeFileSync(path.join(config, 'agents.json'), JSON.stringify({ connectors: { [agent]: { enabled: true, models: ['model-one'], executable } } }));
   let options; const original = f.context.require;
   f.context.require = name => name === '../../src/agents/interactive-client' ? { ...original(name), connectInteractive(config) {
     options = config; config.onSession('session-saved');
     return { ready: Promise.resolve(), prompt: async () => ({ text: 'ok', status: 'completed' }), close: async () => {} };
   } } : original(name);
   f.processMock.argv.push('--model', 'model-one'); f.run(); await settle();
-  assert.equal(options.agent, 'opencode'); assert.equal(options.model, 'model-one'); assert.equal(f.state().connector, 'opencode');
-  assert.equal(options.env.AGENT_BROKER_OPENCODE, executable);
+  assert.equal(options.agent, agent); assert.equal(options.model, 'model-one'); assert.equal(f.state().connector, agent);
+  assert.equal(options.env[`AGENT_BROKER_${agent.toUpperCase()}`], executable);
   const saved = f.state(); saved.status = 'done'; saved.pid = 999999999; fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify(saved));
-  const resumed = fixture(t, 'opencode'); resumed.context.require = f.context.require;
+  const resumed = fixture(t, agent); resumed.context.require = f.context.require;
   resumed.processMock.env.HOME = f.root; resumed.processMock.env.USERPROFILE = f.root;
-  resumed.processMock.argv = ['node', 'broker.js', '--agent', 'opencode', '--name', 'worker', '--state', f.root, '--resume'];
+  resumed.processMock.argv = ['node', 'broker.js', '--agent', agent, '--name', 'worker', '--state', f.root, '--resume'];
   for (const args of [['--model', 'different'], ['--agent', 'codex'], ['--cwd', resumed.root]]) {
     resumed.processMock.argv.push(...args); assert.throws(() => vm.runInNewContext(source, { ...resumed.context }, { filename: 'broker.js' }), /Cannot change/); resumed.processMock.argv.splice(-args.length);
   }
@@ -833,22 +833,55 @@ test('opencode uses interactive client and restores model and cwd on resume', as
   assert.equal(f.state().launch.model, 'model-one');
 });
 
-test('send checks saved opencode policy before revival', async t => {
-  const f = fixture(t, 'opencode'), config = path.join(f.root, '.config', 'agent-kit');
+test('Antigravity broker publishes its running state to its Codex owner footer', async t => {
+  const f = fixture(t, 'antigravity'), owner = 'codex-owner-fixture';
+  const home = path.join(f.root, '.codex');
+  f.processMock.env.CODEX_HOME = home;
+  f.processMock.env.CODEX_THREAD_ID = owner;
+  f.processMock.pid = process.pid;
+  f.processMock.platform = process.platform;
+  let now = Date.now();
+  f.context.Date = class extends Date { static now() { return now; } };
+  f.processMock.argv.push('--model', 'gemini-4-neon-high');
+  const original = f.context.require;
+  f.context.require = name => {
+    if (name === '../../src/agents/mesh-owner') return { connectOwner: () => ({ deliver() {}, close() {}, flush: async () => {} }) };
+    if (name !== '../../src/agents/interactive-client') return original(name);
+    return { ...original(name), connectInteractive(config) {
+      config.onSession('agy-session-fixture');
+      return { ready: Promise.resolve(), prompt: () => new Promise(() => {}), close: async () => {} };
+    } };
+  };
+  f.run(); await settle();
+  const { load } = require('../src/sources/antigravity');
+  const input = { harness: 'codex', session_id: owner };
+  assert.equal(load(input, () => true, home).agents[0].input.model.display_name, 'gemini-4-neon');
+  const file = path.join(f.root, 'worker.state.json');
+  const stale = new Date(Date.now() - 60000);
+  fs.utimesSync(file, stale, stale);
+  now += 31000;
+  f.intervals[0]();
+  assert(fs.statSync(file).mtimeMs > stale.getTime());
+  meshCommand(f, 'exit'); await settle();
+  assert.equal(load(input, () => true, home), null);
+});
+
+for (const agent of ['opencode', 'antigravity']) test(`send checks saved ${agent} policy before revival`, async t => {
+  const f = fixture(t, agent), config = path.join(f.root, '.config', 'agent-kit');
   fs.mkdirSync(config, { recursive: true });
   const policy = path.join(config, 'agents.json');
-  fs.writeFileSync(policy, JSON.stringify({ connectors: { opencode: { enabled: true, models: ['model-one'] } } }));
-  const launch = { agent: 'opencode', connector: 'opencode', model: 'model-one', cwd: f.root };
-  fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify({ agent: 'opencode', connector: 'opencode', sessionId: 'saved', status: 'done', pid: 999999999, launch }));
+  fs.writeFileSync(policy, JSON.stringify({ connectors: { [agent]: { enabled: true, models: ['model-one'] } } }));
+  const launch = { agent, connector: agent, model: 'model-one', cwd: f.root };
+  fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify({ agent, connector: agent, sessionId: 'saved', status: 'done', pid: 999999999, launch }));
   let spawned = 0, error = '';
   const runSend = () => vm.runInNewContext(source, { require: name => name === 'node:child_process' ? { spawn(command, args) {
-    spawned++; assert.equal(args[args.indexOf('--agent') + 1], 'opencode'); assert.equal(args[args.indexOf('--model') + 1], 'model-one');
+    spawned++; assert.equal(args[args.indexOf('--agent') + 1], agent); assert.equal(args[args.indexOf('--model') + 1], 'model-one');
     throw Error('spawn captured');
   } } : require(name.startsWith('.') ? path.resolve(__dirname, '../scripts/agents', name) : name),
   process: { env: { HOME: f.root }, argv: ['node', 'broker.js', 'send', '--name', 'worker', '--state', f.root, '--text', 'test'], exitCode: 0 },
   __filename: path.resolve(__dirname, '../scripts/agents/broker.js'), console: { error: message => { error = message; } }, Buffer });
   runSend(); await settle(); assert.equal(spawned, 1); assert.match(error, /spawn captured/);
-  fs.writeFileSync(policy, JSON.stringify({ connectors: { opencode: { enabled: false, models: ['model-one'] } } }));
+  fs.writeFileSync(policy, JSON.stringify({ connectors: { [agent]: { enabled: false, models: ['model-one'] } } }));
   runSend(); await settle(); assert.equal(spawned, 1); assert.match(error, /disabled/);
 });
 

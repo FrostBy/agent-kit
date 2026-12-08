@@ -29,7 +29,17 @@ test('installer flags validate IDs, resolve dependencies and disable Codex outsi
   assert.throws(() => resolveSelection({ only: ['voice'] }, 'linux'), /TODO/);
   assert.deepEqual(resolveSelection({ yes: true }, 'darwin').selected.map(i => i.id), ['claude']);
   assert.deepEqual(resolveSelection({ only: ['claude'], skip: ['claude'] }).selected, []);
-  assert(items('linux').filter(i => !['claude', 'broker', 'sync'].includes(i.id)).every(i => !i.available));
+  assert(items('linux').filter(i => !['claude', 'broker', 'sync', 'antigravity', 'antigravity-sync'].includes(i.id)).every(i => !i.available));
+});
+
+test('Antigravity installer writes the footer and sync hook into an isolated native profile', async t => {
+  const { root, env } = fixture(t);
+  await main(['--only', 'antigravity,antigravity-sync'], { env, platform: 'win32', tty: false, log() {}, exec() { assert.fail('Unexpected build or CLI launch'); } });
+  const read = (...parts) => JSON.parse(fs.readFileSync(path.join(root, '.gemini', ...parts), 'utf8'));
+  assert.match(read('antigravity-cli', 'settings.json').statusLine.command, / --antigravity$/);
+  assert.match(read('config', 'hooks.json')['agent-kit-session-sync'].Stop[0].command, /sync\.js" hook antigravity$/);
+  assert.equal(fs.readdirSync(env.CLAUDE_CONFIG_DIR).length, 0);
+  assert.equal(fs.readdirSync(env.CODEX_HOME).length, 0);
 });
 
 test('installer lists without changes, refuses implicit non-TTY actions and preflights before executing', async t => {

@@ -3,11 +3,17 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { userText } = require('./messages');
 const { connectProxy } = require('../agents/codex-client');
+const { messages } = require('./antigravity');
 const short = value => [...String(value || '').replace(/\s+/g, ' ').trim()].slice(0, 60).join('');
 function observe(endpoint, kind, records, reset) {
   if (reset || !endpoint.naming) endpoint.naming = {};
   const n = endpoint.naming;
   for (const row of records) {
+    if (kind === 'antigravity') {
+      const message = messages(row);
+      if (!n.first && message?.role === 'user' && !message.text.includes('[session-sync:v2:')) n.first = short(message.text);
+      continue;
+    }
     if (kind === 'claude') {
       if (row.type === 'custom-title' && typeof row.customTitle === 'string') n.custom = row.customTitle.trim();
       if (row.type === 'summary' && typeof row.summary === 'string') n.summary = row.summary.trim();
@@ -48,7 +54,7 @@ async function sourceName(endpoint, config, { connect = config.connectCodex || c
 }
 function title(endpoint, kind) {
   const n = endpoint.naming || {};
-  return `${(kind === 'claude' ? n.custom || n.summary : n.name) || n.first || 'Conversation'} · ${kind === 'claude' ? 'Claude' : 'Codex'}`;
+  return `${(kind === 'claude' ? n.custom || n.summary : n.name) || n.first || 'Conversation'} · ${{ claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }[kind]}`;
 }
 async function renameCodex(endpoint, name, config, { connect = config.connectCodex || connectProxy, env = process.env } = {}) {
   const client = connect({ env: { ...env, CODEX_HOME: config.codexHome }, timeout: 2000 });

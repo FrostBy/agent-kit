@@ -8,13 +8,13 @@
   <img src="https://img.shields.io/badge/i18n-en%20%7C%20ru-informational" alt="English and Russian">
 </p>
 
-**Agent kit for [Claude Code](https://code.claude.com) and [Codex CLI](https://github.com/openai/codex): one statusline for both, Codex patches, an agent broker and two-way session sync.**
+**Agent kit for [Claude Code](https://code.claude.com), [Codex CLI](https://github.com/openai/codex) and [Antigravity CLI](https://antigravity.google/docs/cli/): a shared statusline, Codex patches, an agent broker and two-way session sync.**
 
-- **Statusline for Claude Code and Codex** (Codex: native footer or a log panel): context, quotas, git across umbrella repositories, runtime activity, Codex/Kimi executor widgets. Dependency-free Node, TUI editor, English and Russian.
+- **Statusline** for Claude Code, Codex and Antigravity CLI shows context, quotas and Git across umbrella repositories. Codex also has a log panel. Claude can show Codex, Kimi and Antigravity broker workers, and the native Codex footer can show its own Antigravity workers. Dependency-free Node, TUI editor, English and Russian.
 - **Codex patches**: a native footer driven by the same renderer, full diffs, command timing, capacity retries, Shift+Tab Plan/Auto, restricted subagents via a `readonly-`/`plan-` task name prefix. You build Codex yourself from the patched sources; no binaries are shipped.
 - **Codex dictation and voice**. F9 dictates into the draft, F8 starts or stops voice, and F10 mutes speaker playback. A separate realtime prompt can speed up spoken replies.
-- **Agent broker**. Codex, Kimi, Claude and OpenCode background workers, interactive decisions and event delivery to orchestrators. Finished Codex worker threads are archived.
-- **Session sync (experimental)**: a Claude Code session and a Codex session in the same project mirror each other both ways, with native history, titles and tool calls; continue in Codex when Claude tokens run out and back.
+- **Agent broker**. Codex, Kimi, Claude, OpenCode and Antigravity background workers, interactive decisions and event delivery to orchestrators. Finished Codex worker threads are archived.
+- **Session sync (experimental)** automatically creates resumable mirrors across Claude Code, Codex and Antigravity CLI in the same project. Switch clients and continue with the latest conversation context.
 
 Русская версия: [README.RU.md](README.RU.md)
 
@@ -109,13 +109,13 @@ node statusline.js --codex --preview    # sample umbrella with three repositorie
 
 Global and project [model policies](docs/agent-models.md) control connector priority and allowed models. `--agent opencode` runs the OpenCode V2 CLI through ACP, including models restricted to the OpenCode client.
 
-**Broker.** Run Codex (shared app-server), Kimi (`kimi acp`), Claude (persistent stream-json) or OpenCode (ACP) as background workers. Questions, permissions, cancellation and session resumption use the same broker commands. Kimi, Claude and OpenCode queue busy messages for the next turn (`steer=false`). Point `--state` at the scratchpad the statusline reads. `send/wait` print and acknowledge the result. Commands, executable overrides and delivery options are in the [broker guide](scripts/agents/README.md).
+**Broker.** Run Codex (shared app-server), Kimi (`kimi acp`), Claude (persistent stream-json), OpenCode (ACP) or Antigravity (`agy acp`) as background workers. Questions, permissions, cancellation and session resumption use the same broker commands. Kimi, Claude, OpenCode and Antigravity queue busy messages for the next turn (`steer=false`). Point `--state` at the scratchpad the statusline reads. `send/wait` print and acknowledge the result. Commands, executable overrides and delivery options are in the [broker guide](scripts/agents/README.md).
 
 ```sh
 node scripts/agents/broker.js --agent codex --name reviewer --state /tmp/scratchpad --prompt /tmp/prompt.md --cwd /path/to/project
 ```
 
-Brokers exit after 15 idle minutes (`--idle-min` overrides); `send` revives a dead broker using saved settings and its Codex/Kimi session, without replaying the initial prompt. Mesh hooks ignore normal/idle exits; the synchronous SessionEnd hook closes session brokers, and a detected owner PID also binds their lifetime.
+Brokers exit after 15 idle minutes (`--idle-min` overrides); `send` revives a dead broker using its saved settings and session ID. Mesh hooks ignore normal/idle exits; the synchronous SessionEnd hook closes session brokers, and a detected owner PID also binds their lifetime.
 
 **Interactive mesh.** Use `broker.js answer|approve|deny --name X --state DIR --request ID` for pending requests. `interrupt/exit` work during a turn. Codex's `--approval-policy` defaults to `never`. `node install.js --only broker` installs the Claude wake hook for SessionStart, PostToolUse and Stop. It can deliver a result while the worker process is still running. See [setup and the live validation matrix](docs/agent-mesh.md).
 
@@ -126,11 +126,17 @@ node install.js --only sync
 node scripts/agents/sync.js uninstall
 ```
 
-It adds global hooks to `CLAUDE_CONFIG_DIR/settings.json` and `CODEX_HOME/config.toml` and activates per project only after both clients have been used in that directory. Each source session gets a mirror in the other client, titled `<source title> · Claude/Codex`: resume it there and continue. The mirror carries the latest compacted context (about 50k tokens, `SESSION_SYNC_CONTEXT_TOKENS`) with native history and tool calls; later turns arrive as hook context. Broker agents, subagents and noninteractive sessions are excluded. Nothing is executed and no credentials are read, but transferred text can contain private data.
+`--only sync` installs the Claude and Codex hooks in `CLAUDE_CONFIG_DIR/settings.json` and `CODEX_HOME/config.toml`. Once both clients have been used in the same project, a source session gets a mirror named `<source title> · Claude/Codex`. Open it through `/resume` to continue. The mirror carries the latest compacted context, including native history and completed tool calls. The default budget is about 50k tokens (`SESSION_SYNC_CONTEXT_TOKENS`). Later turns arrive as hook context. Broker agents, subagents and noninteractive sessions are excluded. Transferred text can contain private data.
 
 A Claude session started in an umbrella directory keeps the same mirror when moving between child repositories. If Codex compresses a managed mirror, the next Claude hook can create a replacement from the current context.
 
 Internals, limits, state layout and manual checks: [docs/sync.md](docs/sync.md).
+
+### Antigravity CLI
+
+`node install.js --only antigravity,antigravity-sync` installs the footer and hook for the local `agy` profile. Include `sync` in `--only` to install the Claude and Codex hooks as well. The footer shows model, effort, and context on the first row, with live activity and counts for running tasks and subagents. Separate Gemini and partner quota rows with resets and Git follow. A blank row separates the bottom line with the mode and shortcut hints. The broker selects the native CLI with `--agent antigravity`.
+
+Once the hooks are installed and at least two participating CLIs have been used in the same workspace, Agent Kit creates mirrors for the available peers. Start a session in any of the three CLIs, then select its mirror by the source title in `/resume`. An existing Claude/Codex pair acquires its Antigravity mirror on its next eligible sync hook. The Antigravity mirror opens with the initial text context already in its history. Later messages are delivered on the next turn. Customize the layout with `node statusline.js --antigravity --configure`. [Sync details and uninstall](docs/sync.md#antigravity-cli).
 
 ### Claude Code in WSL
 
@@ -195,18 +201,21 @@ In Claude mode, add `codex` and `kimi` to `lines` manually. `exclude` lists path
 The widgets first use agent-broker state files in `input.scratchpad_dir`, matching Codex by `threadId` and Kimi by `sessionId`: up to three active agents, otherwise the most recently finished agent if still fresh. Freshness and turn status come from the session log; done/error state files are ignored. Agent names appear in gray, with Codex account quotas once at the end. Without a matching fresh broker agent, selection falls back to cwd: only `codex exec` sessions for Codex, and local Kimi sessions for `kimi -p`.
 Kimi shows `limit 5h` for 5 hours after a 5-hour quota error; `limit month` (monthly) and `limit` (unknown window) remain for 30 days after the event.
 
+Add `antigravity` to `lines` in Claude to see running `agy` workers from the scratchpad. The native Codex footer enables this widget by default and shows workers launched through the broker from the current Codex session. Each row shows the worker name, model and effort when available.
+
 <!-- widgets:start -->
 #### Model & session
 
 | id | description | options |
 |---|---|---|
-| `codex` | External Codex: model, context, tokens, quotas | `exclude="", maxAge=120, idleAfter=10, tokens=false` |
-| `kimi` | External Kimi: model, context, tokens, limit | `exclude="", maxAge=120, idleAfter=10, tokens=false` |
 | `model` | Model |  |
 | `effort` | Effort level |  |
 | `thinking` | Extended thinking enabled |  |
 | `fast` | Fast mode |  |
-| `plan` | Plan: Pro / Max 5x / Max 20x / API |  |
+| `mode` | Execution mode |  |
+| `shortcuts` | Antigravity shortcut hints |  |
+| `spacer` | Blank row |  |
+| `plan` | Plan: Pro / Max 5x / Max 20x / API; Team/Enterprise highlighted |  |
 | `session-name` | Session name | `max=24` |
 | `duration` | Session duration |  |
 | `api-time` | Share of time waiting for the API |  |
@@ -215,12 +224,15 @@ Kimi shows `limit 5h` for 5 hours after a 5-hour quota error; `limit month` (mon
 | `vim` | Vim mode |  |
 | `agent` | Agent name (--agent) |  |
 | `permission-mode` | Permission mode, if not default (from transcript) |  |
+| `codex` | codex executor: model, context, tokens and limits | `tokens=false, exclude="", maxAge=120, idleAfter=10` |
+| `kimi` | kimi executor: model, context, tokens and limits | `tokens=false, exclude="", maxAge=120, idleAfter=10` |
+| `antigravity` | antigravity executor: model, context, tokens and limits | `tokens=false, exclude="", maxAge=120, idleAfter=10` |
 
 #### Context
 
 | id | description | options |
 |---|---|---|
-| `context` | Context: bar, %, used/window; accounts for Claude's `autoCompactWindow` | `label="ctx", bar=5, percent=true, used=true, left=false` |
+| `context` | Context: bar, %, used/window | `label="ctx", bar=5, percent=true, used=true, left=false` |
 | `context-breakdown` | Context by type: fresh input / cache read / cache write |  |
 
 #### Limits
@@ -228,6 +240,7 @@ Kimi shows `limit 5h` for 5 hours after a 5-hour quota error; `limit month` (mon
 | id | description | options |
 |---|---|---|
 | `limits` | Codex quota windows, with their actual durations | `label="", bar=5, countdown=true, pace=true, paceMargin=10` |
+| `quota` | Antigravity quota buckets and reset countdowns | `label="", bar=5, countdown=true, pace=true, paceMargin=10` |
 | `limit-5h` | 5-hour limit | `label="5h", bar=5, countdown=true, pace=true, paceMargin=10` |
 | `limit-7d` | Weekly limit | `label="7d", bar=5, countdown=true, pace=true, paceMargin=10` |
 | `limit-model` | Per-model weekly limits (Fable etc.), usage API | `countdown=false, pace=true, paceMargin=10` |
@@ -272,9 +285,10 @@ Kimi shows `limit 5h` for 5 hours after a 5-hour quota error; `limit month` (mon
 
 | id | description | options |
 |---|---|---|
-| `activity` | Tool running right now | `detail=true` |
+| `activity` | Current activity or running tool | `detail=true` |
+| `background-tasks` | Running Antigravity background tasks |  |
 | `todos` | Todo / task progress |  |
-| `subagents` | Running subagents |  |
+| `subagents` | Subagents and attention signals |  |
 
 #### Misc
 

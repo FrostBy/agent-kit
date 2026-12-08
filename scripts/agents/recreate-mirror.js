@@ -68,6 +68,7 @@ async function recreate(registryPath, pairId, { apply = false, env = process.env
     const pairFile = registry.version === 3 ? path.join(root, `${pairId}.json`) : null;
     const pair = pairFile ? JSON.parse(fs.readFileSync(pairFile, 'utf8')) : mapping;
     if (pair.id !== pairId) throw Error('Pair ID mismatch');
+    if (pair.antigravity) throw Error('This reset would orphan the Antigravity session in the same pair');
     const targets = ['claude', 'codex'].filter(kind => pair[kind]?.mirror);
     if (targets.length !== 1) throw Error('Expected exactly one mirror; refusing ambiguous reset');
     const kind = targets[0], endpoint = pair[kind], source = pair[kind === 'claude' ? 'codex' : 'claude'];

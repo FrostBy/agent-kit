@@ -33,3 +33,15 @@ test('corrupt/incomplete registries fail closed instead of allowing archive', t 
   fs.writeFileSync(path.join(dir, 'pairs.json'), JSON.stringify({ version: 3, pairs: [{ id: 'missing', codex: 'mirror' }] }));
   assert.throws(() => syncThreads({ env: f.env }), /Cannot verify/);
 });
+
+test('a Claude–Antigravity pair without Codex does not block broker archival', t => {
+  const { env, registry } = fixture(t);
+  const dir = registry(env.CLAUDE_CONFIG_DIR, 'protected');
+  const index = path.join(dir, 'pairs.json');
+  const state = JSON.parse(fs.readFileSync(index, 'utf8'));
+  const id = randomUUID(), claude = randomUUID(), antigravity = randomUUID();
+  state.pairs.push({ id, claude, antigravity });
+  fs.writeFileSync(index, JSON.stringify(state));
+  fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ id, claude: { id: claude }, antigravity: { id: antigravity } }));
+  assert.deepEqual([...syncThreads({ env })], ['protected']);
+});

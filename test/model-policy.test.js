@@ -56,3 +56,23 @@ test('ancestor policies narrow permissions across a repository boundary', t => {
   write(policy(umbrella), { connectors: { codex: { enabled: false } } });
   assert.throws(() => resolve({ env, cwd, connector: 'codex', model: 'a' }), /disabled/);
 });
+
+test('Antigravity is explicitly selectable and inherits model restrictions without changing default priority', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-antigravity-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { HOME: root }, cwd = path.join(root, 'repo');
+  fs.mkdirSync(cwd);
+  assert.equal(resolve({ env, cwd }).connector, 'codex');
+  assert.equal(resolve({ env, cwd, connector: 'antigravity' }).agent, 'antigravity');
+  const global = path.join(root, '.config', 'agent-kit', 'agents.json');
+  const project = path.join(cwd, '.agent-kit', 'agents.json');
+  const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
+  write(global, { priority: ['antigravity', 'codex'], connectors: { antigravity: { models: ['one', 'two'], executable: 'native-agy' } } });
+  write(project, { connectors: { antigravity: { models: ['two', 'other'], executable: 'ignored' } } });
+  assert.equal(resolve({ env, cwd, model: 'two' }).executable, 'native-agy');
+  assert.throws(() => resolve({ env, cwd, model: 'one' }), /not allowed/);
+  assert.throws(() => resolve({ env, cwd, model: 'other' }), /not allowed/);
+  write(project, { connectors: { antigravity: { enabled: false } } });
+  assert.equal(resolve({ env, cwd }).connector, 'codex');
+  assert.throws(() => resolve({ env, cwd, connector: 'antigravity' }), /disabled/);
+});

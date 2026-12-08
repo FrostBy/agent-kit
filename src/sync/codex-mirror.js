@@ -103,7 +103,6 @@ async function createCodexMirror(endpoint, title, entries, config, { checkpoint,
       const result = await request('thread/read', { threadId: endpoint.id, includeTurns: false });
       if (!result.thread?.preview) throw Error('Mirror preview missing');
       endpoint.file = plain(result.thread.path) || endpoint.file; await confined(endpoint.file);
-      endpoint.pending = endpoint.pending.filter(ref => ref.offset >= endpoint.seedState.cutoff);
       endpoint.seeded = true; delete endpoint.seedDisplay; delete endpoint.presentationStage;
     }
   } finally { client?.close(); }

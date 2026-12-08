@@ -82,6 +82,20 @@ test('answers cover every question and reject invalid question IDs/options', () 
   assert.deepEqual(questionResult(params, { result }), result);
 });
 
+test('typed approval CLI queues a shell permission decision for Antigravity and OpenCode', t => {
+  const root = fixture(t);
+  for (const agent of ['antigravity', 'opencode']) {
+    fs.writeFileSync(path.join(root, `${agent}.state.json`), JSON.stringify({ agent, pid: process.pid, status: 'running' }));
+    const result = cli(root, ['approve', '--name', agent, '--request', 'shell-request']);
+    assert.equal(result.status, 0, result.stderr);
+    const inbox = path.join(root, `${agent}.inbox`);
+    const [file] = fs.readdirSync(inbox);
+    const command = JSON.parse(fs.readFileSync(path.join(inbox, file), 'utf8'));
+    assert.equal(command.type, 'approve');
+    assert.equal(command.payload.requestId, 'shell-request');
+  }
+});
+
 test('hook derives session scratchpad from transcript or cwd, skips subagents, and exits 2 only once per event', async t => {
   const tmp = fixture(t), input = { session_id: 'session-1', cwd: 'Z:\\project', hook_event_name: 'SessionStart', transcript_path: 'C:\\profile\\projects\\Z--project\\session-1.jsonl' };
   const dir = scratchpad(input, tmp, {});

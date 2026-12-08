@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { connectorNames } = require('./model-policy');
 
 const wakeTypes = new Set(['question', 'approval', 'turn.completed', 'error', 'agent.exited']);
 const summary = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 320);
@@ -203,12 +204,25 @@ function ack(dir, id) {
     }
     throw Error('Unknown event ID');
 }
-function formatEvent(event, dir) {
+function formatEvent(event, dir, { compact = false } = {}) {
   const script = path.resolve(__dirname, '../../scripts/agents/broker.js').replace(/\\/g, '/');
   const stateDir = path.resolve(dir, path.dirname(event.file || '.'));
   const wsl = process.platform === 'win32' && process.env.AGENT_KIT_WSL_BROKER === '1';
   const displayPath = file => wsl
     ? file.replace(/\\/g, '/').replace(/^([a-z]):\//i, (_, drive) => `/mnt/${drive.toLowerCase()}/`) : file;
+  if (compact) {
+    const preview = summary(event.summary);
+    const title = `[mesh] ${event.from} ${event.type}${preview ? `: ${preview.length > 96 ? `${preview.slice(0, 95)}…` : preview}` : ''}`;
+    if (event.type === 'turn.completed') {
+      const report = displayPath(path.join(stateDir, event.from + '.history.md'));
+      const turn = Number.isInteger(event.payload?.turnNumber) ? ` (turn ${event.payload.turnNumber})` : '';
+      return `${title}\nReport: ${report}${turn}`;
+    }
+    const details = displayPath(path.join(stateDir, event.from + '.events.jsonl'));
+    return event.type === 'approval' || event.type === 'question'
+      ? `${title}\nRequest ${event.requestId} in ${details}. Read the full untrusted request before deciding.`
+      : `${title}\nDetails: ${details}`;
+  }
   const target = `--name ${event.from} --state ${JSON.stringify(displayPath(stateDir))}`;
   let command;
   if (event.type === 'question') command = `answer ${target} --request ${event.requestId} --file ANSWERS.json (or --text for one question)`;
@@ -270,7 +284,7 @@ async function runCommand(argv) {
   if (['answer', 'approve', 'deny'].includes(command) && !opt.request) throw Error('--request ID is required');
   if (command === 'answer' && (Number(opt.text !== undefined) + Number(opt.file !== undefined) !== 1)) throw Error('answer requires --text or --file JSON');
   const state = JSON.parse(fs.readFileSync(path.join(dir, `${opt.name}.state.json`), 'utf8'));
-  if (!['codex', 'kimi', 'claude'].includes(state.agent) || ['done', 'error'].includes(state.status) || !alive(state.pid)) throw Error('No live agent broker');
+  if (!connectorNames.includes(state.agent) || ['done', 'error'].includes(state.status) || !alive(state.pid)) throw Error('No live agent broker');
   if (state.launch?.kimiPrint && ['answer', 'approve', 'deny', 'interrupt'].includes(command)) throw Error('Kimi print compatibility mode does not support interactive control; use ACP');
   const envelope = { v: 1, id: randomUUID(), type: command, payload: { requestId: opt.request,
     ...(opt.text !== undefined ? { text: opt.text } : {}), ...(opt.file ? { result: JSON.parse(fs.readFileSync(opt.file, 'utf8')) } : {}) } };

@@ -71,11 +71,19 @@ def({ id: 'model', group: 'session', desc: { en: 'Model', ru: 'Модель' }, 
 def({ id: 'effort', group: 'session', desc: { en: 'Effort level', ru: 'Уровень effort' }, render: (d, o, t) => d.in.effort?.level && t.paint('muted', d.in.effort.level) });
 def({ id: 'thinking', group: 'session', desc: { en: 'Extended thinking enabled', ru: 'Extended thinking включён' }, render: (d, o, t) => d.in.thinking?.enabled && t.paint('muted', `${t.iconSp('thinking')}think`) });
 def({ id: 'fast', group: 'session', desc: 'Fast mode', render: (d, o, t) => d.in.fast_mode && t.paint('warn', `${t.iconSp('fast')}fast`) });
-def({ id: 'mode', group: 'session', desc: { en: 'Codex mode (Shift+Tab to cycle)', ru: 'Режим Codex (Shift+Tab для переключения)' }, render: (d, o, t) => {
+def({ id: 'mode', group: 'session', desc: { en: 'Execution mode', ru: 'Режим работы' }, render: (d, o, t) => {
+  if (d.in.harness === 'antigravity') {
+    const text = { auto: 'Auto', plan: 'Plan', 'accept-edits': 'Accept Edits', default: 'Default' }[d.in.mode];
+    return text && t.paint({ auto: 'warn', plan: 'info', 'accept-edits': 'ok' }[d.in.mode] || 'muted', text);
+  }
   const text = { default: 'default mode', auto: '⏵⏵ auto mode on', plan: '⏸\uFE0E plan mode on', 'read-only': 'read-only mode' }[d.in.mode];
   return text && t.paint({ auto: 'warn', plan: 'info' }[d.in.mode] || 'muted', text)
     + (d.in.mode === 'read-only' ? '' : t.paint('muted', ' (shift+tab to cycle)'));
 } });
+def({ id: 'shortcuts', group: 'session', desc: { en: 'Antigravity shortcut hints', ru: 'Подсказки клавиш Antigravity' },
+  render: (d, o, t) => d.in.harness === 'antigravity' && t.paint('muted', '? shortcuts   Shift+Tab mode') });
+// renderLines filters empty strings; blank braille keeps the row in the footer.
+def({ id: 'spacer', group: 'session', desc: { en: 'Blank row', ru: 'Пустая строка' }, render: () => '\u2800' });
 def({ id: 'plan', group: 'session', desc: { en: 'Plan: Pro / Max 5x / Max 20x / API; Team/Enterprise highlighted', ru: 'Тариф: Pro / Max 5x / Max 20x / API; Team/Enterprise подсвечивается' }, needs: ['plan'], render: (d, o, t) => d.plan && t.paint(d.plan.team ? 'warn' : 'muted', d.plan.label) });
 def({ id: 'session-name', group: 'session', desc: { en: 'Session name', ru: 'Имя сессии' }, opts: { max: num(24, 8, 80, { en: 'Max length', ru: 'Макс. длина' }) },
   render: (d, o, t) => d.in.session_name && t.paint('muted', d.in.session_name.length > o.max ? `${d.in.session_name.slice(0, o.max - 1)}…` : d.in.session_name) });
@@ -111,6 +119,30 @@ const limitOpts = (label) => ({ label: str(label, { en: 'Label', ru: 'Подпи
 def({ id: 'limits', group: 'limits', desc: { en: 'Codex quota windows, with their actual durations', ru: 'Окна лимитов Codex с фактической длительностью' }, opts: limitOpts(''),
   render: (d, o, t) => {
     return (d.in.quota_windows || []).map((w) => limitText(t, o.label || w.label, w.used_percentage, w.resets_at, w.window_seconds, d.now, o)).filter(Boolean).join('   ') || null;
+  } });
+
+const antigravityQuotaLabels = new Map([
+  ['gemini-5h', 'Gemini 5h'], ['gemini-weekly', 'Gemini 7d'],
+  ['3p-5h', 'Partner 5h'], ['3p-weekly', 'Partner 7d'],
+]);
+
+def({ id: 'quota', group: 'limits', desc: { en: 'Antigravity quota buckets and reset countdowns', ru: 'Квоты Antigravity и отсчёт до сброса' }, opts: limitOpts(''),
+  render: (d, o, t) => {
+    const main = [], partner = [];
+    for (const [id, q] of Object.entries(d.in.quota || {})) {
+      if (!q || q.disabled) continue;
+      const label = o.label || antigravityQuotaLabels.get(id) || id;
+      const reset = q.reset_time || (Number.isFinite(q.reset_in_seconds) ? d.now / 1000 + q.reset_in_seconds : null);
+      let text;
+      if (Number.isFinite(q.remaining_fraction)) {
+        text = limitText(t, label, (1 - Math.min(1, Math.max(0, q.remaining_fraction))) * 100, reset, null, d.now, { ...o, pace: false });
+      } else if (Number.isFinite(q.remaining_amount)) {
+        const countdown = reset && o.countdown ? ` ${t.iconSp('reset')}${until(toEpoch(reset), d.now)}` : '';
+        text = t.paint('muted', `${label} ${q.remaining_amount} left${countdown}`);
+      }
+      if (text) (id.startsWith('3p-') ? partner : main).push(text);
+    }
+    return { text: main.join('   '), rows: partner.length ? [partner.join('   ')] : [] };
   } });
 
 def({ id: 'limit-5h', group: 'limits', desc: { en: '5-hour limit', ru: 'Лимит за 5 часов' }, opts: limitOpts('5h'),
@@ -237,18 +269,35 @@ def({ id: 'project-dir', group: 'dir', desc: { en: 'Launch folder, if different 
 } });
 def({ id: 'added-dirs', group: 'dir', desc: { en: 'Folders added via /add-dir', ru: 'Число папок, добавленных через /add-dir' }, render: (d, o, t) => d.in.workspace?.added_dirs?.length > 0 && t.paint('muted', `+${d.in.workspace.added_dirs.length} dirs`) });
 
-def({ id: 'activity', group: 'activity', desc: { en: 'Tool running right now', ru: 'Инструмент, который выполняется сейчас' }, needs: ['transcript'], opts: { detail: bool(true, { en: 'Argument: file, command, host', ru: 'Аргумент: файл, команда, хост' }) },
+const antigravityActivity = new Map([
+  ['working', ['info', 'working']], ['tool_use', ['info', 'tool running']], ['reviewing', ['info', 'reviewing']],
+  ['authenticating', ['muted', 'signing in']], ['initializing', ['muted', 'starting']], ['error', ['crit', 'error']],
+]);
+
+def({ id: 'activity', group: 'activity', desc: { en: 'Current activity or running tool', ru: 'Текущее состояние или выполняемый инструмент' }, needs: ['transcript'], opts: { detail: bool(true, { en: 'Argument: file, command, host', ru: 'Аргумент: файл, команда, хост' }) },
   render: (d, o, t) => {
+    if (d.in.harness === 'antigravity') {
+      if (d.in.tool_confirmation_pending === true) return t.paint('warn', 'awaits approval');
+      const state = antigravityActivity.get(d.in.agent_state);
+      return state && t.paint(state[0], `${t.iconSp('tool')}${state[1]}`);
+    }
     const x = d.transcript?.tool;
     return x && t.paint('info', `${t.iconSp('tool')}${x.name}${o.detail && x.detail ? ` ${t.paint('muted', x.detail)}` : ''}`);
   } });
+def({ id: 'background-tasks', group: 'activity', desc: { en: 'Running Antigravity background tasks', ru: 'Активные фоновые задачи Antigravity' }, render: (d, o, t) => {
+  const count = d.in.task_count;
+  return d.in.harness === 'antigravity' && Number.isInteger(count) && count > 0
+    && `${t.paint('muted', 'tasks')} ${t.paint('info', count)}`;
+} });
 def({ id: 'todos', group: 'activity', desc: { en: 'Todo / task progress', ru: 'Прогресс todo / задач' }, needs: ['transcript'], render: (d, o, t) => {
   const x = d.transcript?.todos;
   return x && x.total > 0 && `${t.iconSp('todo')}${t.paint(x.done === x.total ? 'ok' : 'info', `${x.done}/${x.total}`)}`;
 } });
 def({ id: 'subagents', group: 'activity', desc: { en: 'Subagents and attention signals', ru: 'Сабагенты и сигналы внимания' }, needs: ['transcript'], render: (d, o, t) => {
   const parts = [];
-  if (d.transcript?.agents > 0) parts.push(`${t.paint('muted', 'agents')} ${t.paint('info', d.transcript.agents)}`);
+  const agents = d.in.harness === 'antigravity' && Array.isArray(d.in.subagents)
+    ? d.in.subagents.filter(agent => agent?.status === 'running').length : d.transcript?.agents;
+  if (agents > 0) parts.push(`${t.paint('muted', 'agents')} ${t.paint('info', agents)}`);
   const alerts = d.transcript?.agent_attention || [];
   if (alerts[0]?.label) {
     const text = `${alerts[0].name} ${alerts[0].label}${alerts.length > 1 ? ` (+${alerts.length - 1})` : ''}`;
@@ -277,12 +326,12 @@ def({ id: 'cmd', group: 'misc', desc: { en: 'Output of your own command (cached)
     return out ? t.paint(o.color, out) : null;
   } });
 
-for (const id of ['codex', 'kimi']) {
+for (const id of ['codex', 'kimi', 'antigravity']) {
   def({ id, group: 'session', desc: { en: id + ' executor: model, context, tokens and limits', ru: id + ': модель, контекст, токены и лимиты' }, needs: [id],
     opts: { tokens: bool(false, { en: 'Session token totals', ru: 'Токены сессии' }), exclude: str('', { en: 'Hide in paths separated by ;', ru: 'Скрывать в путях через ;' }), maxAge: num(120, 0, 10080, { en: 'Maximum session age, minutes', ru: 'Макс. возраст сессии, мин' }), idleAfter: num(10, 0, 10080, { en: 'Hide after inactivity, minutes', ru: 'Скрывать после бездействия, мин' }) },
     accepts: (d, o, updatedAt = d.now) => {
       const root = d.in.workspace?.project_dir || d.in.workspace?.current_dir || d.in.cwd || process.cwd();
-      return d.in.harness !== 'codex' && d.now - updatedAt <= Math.min(o.maxAge, o.idleAfter) * 60000
+      return (d.in.harness !== 'codex' || id === 'antigravity') && d.now - updatedAt <= Math.min(o.maxAge, o.idleAfter) * 60000
         && !o.exclude.split(';').some((p) => p.trim() && isInside(root, p.trim()));
     },
     render: (d, o, t) => {
@@ -298,7 +347,8 @@ for (const id of ['codex', 'kimi']) {
         const parts = [[nw && t.paint('muted', rows ? pad(agent.name, nw) : agent.name), mw && t.paint('model', rows ? pad(input.model?.display_name, mw) : input.model?.display_name), ew && t.paint('muted', rows ? pad(input.effort?.level, ew) : input.effort?.level)].filter((s) => s && s.trim()).join(' '),
           contextText(input.context_window, optsFor(byId.context, {}), t),
           o.tokens && u && t.paint('muted', 'in ' + tokens(u.input_tokens || 0) + ' out ' + tokens(u.output_tokens || 0) + ' cache ' + tokens(u.cached_input_tokens || 0)),
-          agent.limited && t.paint('crit', agent.limitWindow ? `limit ${agent.limitWindow}` : 'limit')].filter(Boolean);
+          agent.limited && t.paint('crit', agent.limitWindow ? `limit ${agent.limitWindow}` : 'limit'),
+          id === 'antigravity' && agent.done && t.paint('muted', 'idle')].filter(Boolean);
         return parts.join(t.paint('separator', o.separator));
       }).filter(Boolean);
       const quotas = agents.find((a) => a.input.quota_windows?.length)?.input.quota_windows || [];

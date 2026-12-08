@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const MARK = '[session-sync:v2:';
 // Claude persists large hook output to a file; Codex: ceil(UTF-8 bytes / 4) <= 16,000 tokens.
-const LIMITS = { claude: Infinity, codex: 64000 };
+const LIMITS = { claude: Infinity, codex: 64000, antigravity: Infinity };
 const hash = text => createHash('sha256').update(text).digest('hex');
 // Claude shows a 2,000-character preview of saved hook output and may answer without opening the file,
 // so the newest messages lead the block.
@@ -70,7 +70,7 @@ async function output(kind, endpoint, journal, budget, context) {
     const snapshot = endpoint.snapshot;
     const entries = await context.materialize(journal, snapshot, snapshot.budget || budget);
     const text = (kind === 'claude' ? latest(entries) : '') + 'Current active context from the paired session (replaces the pending backlog; continued across hooks).\n' + (kind === 'claude'
-      ? entries.map(entry).join('\n\n') : context.render(entries));
+      || kind === 'antigravity' ? entries.map(entry).join('\n\n') : context.render(entries));
     // Claude delivery is a single block; saved positions come from the retired 10k-chunk renderer, so restarting from one would begin mid-record.
     await block(text, snapshot.key, kind === 'claude' ? 0 : snapshot.position || 0, { snapshot: snapshot.key });
   } else {

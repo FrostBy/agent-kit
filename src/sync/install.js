@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { hooksFile } = require('./antigravity');
 const { configuration, hookConfigs } = require('./index');
 const BEGIN = '# BEGIN AGENT-KIT SESSION-SYNC';
 const END = '# END AGENT-KIT SESSION-SYNC';
@@ -90,4 +91,30 @@ function configure({ env = process.env, remove = false, wsl = false, log = conso
   log(`Session sync ${remove ? 'removed' : 'installed'} (${changes.length} files changed). Transcripts and archives retained.`);
   return changes.length;
 }
-module.exports = { configure, tomlBlock };
+function configureAntigravity({ env = process.env, remove = false, log = console.log } = {}) {
+  const { antigravityHome } = configuration(process.cwd(), env);
+  const file = hooksFile(antigravityHome);
+  const read = () => { try { return fs.readFileSync(file, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; } };
+  const before = read();
+  const hooks = JSON.parse(before?.replace(/^\uFEFF/, '') || '{}');
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) throw Error('Invalid Antigravity hooks.json');
+  const name = 'agent-kit-session-sync';
+  if (remove && !Object.hasOwn(hooks, name)) return 0;
+  const slash = value => value.replaceAll('\\', '/');
+  const command = `"${slash(process.execPath)}" "${slash(path.resolve(__dirname, '../../scripts/agents/sync.js'))}" hook antigravity`;
+  if (remove) delete hooks[name];
+  else hooks[name] = Object.fromEntries(['PreInvocation', 'Stop'].map(event => [event, [{ type: 'command', command, timeout: 30 }]]));
+  const after = JSON.stringify(hooks, null, 2) + '\n';
+  if (after === before) return 0;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, after, { flag: 'wx', mode: 0o600 });
+    if (read() !== before) throw Error('Antigravity hooks changed concurrently');
+    if (before !== null) fs.copyFileSync(file, `${file}.agent-kit-sync-backup-${randomUUID()}`, fs.constants.COPYFILE_EXCL);
+    fs.renameSync(temporary, file);
+  } finally { fs.rmSync(temporary, { force: true }); }
+  log(`Antigravity session sync hook ${remove ? 'removed' : 'installed'}.`);
+  return 1;
+}
+module.exports = { configure, configureAntigravity, tomlBlock };

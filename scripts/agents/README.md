@@ -2,7 +2,7 @@
 
 Use native agents inside the current harness. Use this broker for work across different harnesses; a conversation migrated from another client does not by itself require a broker. This README owns the lifecycle instructions; project instructions should link here instead of maintaining copies.
 
-Run a persistent Codex, Kimi ACP, OpenCode V2 ACP or Claude stream-json worker:
+Run a persistent Codex, Kimi ACP, OpenCode V2 ACP, Antigravity ACP or Claude stream-json worker:
 
 ```sh
 node scripts/agents/broker.js --agent kimi --name worker --state DIR --prompt task.md --cwd PROJECT
@@ -15,14 +15,18 @@ node scripts/agents/broker.js interrupt --name worker --state DIR
 node scripts/agents/broker.js send --name worker --state DIR --text /exit
 ```
 
-Use `--agent codex|kimi|opencode|claude`. Executables come from PATH, the global connector's `executable`, or `AGENT_BROKER_CODEX`, `AGENT_BROKER_KIMI`, `AGENT_BROKER_OPENCODE`, `AGENT_BROKER_CLAUDE` (environment overrides take precedence). Kimi defaults to `kimi acp`; explicitly use `--kimi-print` for old installations without ACP. Print mode cannot handle questions, approvals or interrupt. OpenCode uses its V2 ACP CLI, not a Codex model provider. Claude uses the permission host protocol without bypassing permissions. Codex's `--approval-policy` defaults to `never`; opt into `on-request` when needed.
+Use `--agent codex|kimi|opencode|claude|antigravity`. Executables come from PATH, the global connector's `executable`, or `AGENT_BROKER_CODEX`, `AGENT_BROKER_KIMI`, `AGENT_BROKER_OPENCODE`, `AGENT_BROKER_CLAUDE`, `AGENT_BROKER_ANTIGRAVITY` (environment overrides take precedence). Kimi defaults to `kimi acp`; explicitly use `--kimi-print` for old installations without ACP. Print mode cannot handle questions, approvals or interrupt. OpenCode uses its V2 ACP CLI, not a Codex model provider. Claude uses the permission host protocol without bypassing permissions. Codex's `--approval-policy` defaults to `never`; opt into `on-request` when needed.
+
+Antigravity uses the native `agy acp` CLI and its existing sign-in. On Windows, the default executable also checks `%LOCALAPPDATA%/agy/bin/agy.exe`. Start a worker with `--agent antigravity --model <model-id>`; omit `--model` to retain the CLI default when no policy requires a model. Model selection uses ACP `session/set_model`. Resume uses `session/load`, cancellation uses `session/cancel`, and `session/close` is sent only when advertised. The worker inherits `SESSION_SYNC_BROKER=1` so its transcript stays out of interactive session sync. This connector is available explicitly; the default connector priority stays Codex → Kimi → OpenCode.
 Codex-only `--mode default|plan` defaults to `default`; `plan` enables agent questions while preserving the selected model/effort, and survives resurrection by `send`.
 
 [Global and project model policies](../../docs/agent-models.md) select connector priority and allowed models, including umbrella directories above Git repositories. Pass `--model` whenever a model allowlist applies. Concrete model IDs and budget restrictions belong in those policies, not broker source. `--effort` overrides Codex reasoning for the worker without changing the client's global configuration.
 
-Kimi, OpenCode and Claude advertise `steer=false`: messages received during a turn wait for the next turn. `send` waits for completion; answers/decisions/interrupt/exit use an independent inbox route. `send/wait` ACK the completion they return; `send ... --text /exit` also ACKs its exit. Sparse cursor ACKs preserve unread questions. Brokers exit after `--idle-min 15`; `send` revives them from the saved session, without repeating the initial prompt.
+Kimi, OpenCode, Antigravity and Claude advertise `steer=false`: messages received during a turn wait for the next turn. `send` waits for completion; answers/decisions/interrupt/exit use an independent inbox route. `send/wait` ACK the completion they return; `send ... --text /exit` also ACKs its exit. Sparse cursor ACKs preserve unread questions. Brokers exit after `--idle-min 15`; `send` revives them from the saved session, without repeating the initial prompt.
 
 Claude orchestrators can use `events --next` in a background tool or the opt-in [mesh hook](../../docs/agent-mesh.md). On Windows, Codex orchestrators launch detached outside the sandbox with `require_escalated`: `Start-Process node -WindowStyle Hidden -ArgumentList '<repo>/scripts/agents/broker.js','--agent','codex','--name','NAME','--state','DIR','--prompt','FILE','--cwd','PROJECT'`, inheriting `CODEX_THREAD_ID` and using the same app-server daemon and CODEX_HOME. End the orchestrator turn to allow asynchronous wake only after verifying the owner route as described below; otherwise use the documented waiter. The observer sends `turn/steer` with `expectedTurnId` while busy, or `turn/start` while idle, and never answers the owner's server requests. Only an owner absent from `thread/loaded/list` gets embedded-TUI advice. See the [AGENTS instruction snippet](../../templates/mesh-orchestrator.md).
+
+Codex owner notifications show a short preview. For questions and approvals, read the matching request in the referenced events file before answering. Completion notifications point to the exact report turn in the worker history.
 
 Kimi terminal wake is unsupported. For a server-owned `kimi web` session, set `KIMI_SESSION_ID`, `AGENT_MESH_KIMI_URL`, and `AGENT_MESH_KIMI_TOKEN` if the server requires a bearer token. The broker POSTs `/api/v1/sessions/ID/prompts`; it never takes over a terminal session or stores the token in state. Configure the orchestrator's model before sending events. A successful POST is transport acceptance, not proof of a model reply.
 

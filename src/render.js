@@ -26,6 +26,7 @@ async function loadData(input, config, now, sources = {}) {
     today: () => todaySrc.load(now, config.todayTtl),
     codex: (accepts) => require('./sources/codex').load(cwd, now, undefined, accepts, input.scratchpad_dir),
     kimi: (accepts) => require('./sources/kimi').load(cwd, now, undefined, accepts, input.scratchpad_dir),
+    antigravity: (accepts) => require('./sources/antigravity').load(input, accepts),
     ...sources,
   };
   const external = (id) => {
@@ -38,6 +39,7 @@ async function loadData(input, config, now, sources = {}) {
   const data = {
     codex: external('codex'),
     kimi: external('kimi'),
+    antigravity: external('antigravity'),
     in: input,
     now,
     git: needs.has('git') ? await s.git(cwd, optsFor(byId.git, config)) : null,
@@ -45,7 +47,7 @@ async function loadData(input, config, now, sources = {}) {
     plan: needs.has('plan') ? s.plan() : null,
     transcript: needs.has('transcript') ? s.transcript() : null,
     today: needs.has('today') ? s.today() : null,
-    autoCompactWindow: needs.has('settings') && input.harness !== 'codex' ? require('./sources/settings').autoCompactWindow(cwd, input.model?.id) : null,
+    autoCompactWindow: needs.has('settings') && !['codex', 'antigravity'].includes(input.harness) ? require('./sources/settings').autoCompactWindow(cwd, input.model?.id) : null,
   };
   data.paying = config.money === 'always' || paying(input, data.plan, data.usage);
   return data;

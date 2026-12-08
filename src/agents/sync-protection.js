@@ -29,15 +29,19 @@ function syncThreads({ env = process.env, claudeConfigDirs = [] } = {}) {
       if (![2, 3].includes(registry.version) || !Array.isArray(registry.pairs)) throw Error(`Invalid sync registry ${file}; archive refused`);
       for (const entry of registry.pairs) {
         const id = typeof entry.codex === 'string' ? entry.codex : entry.codex?.id;
-        if (!valid(id)) throw Error(`Invalid sync thread ID in ${file}; archive refused`);
-        ids.add(id); // Protect original Codex sides as well as mirrors, regardless of originator.
         if (registry.version === 3) {
           if (!valid(entry.id)) throw Error(`Invalid sync pair ID in ${file}`);
           const pair = read(path.join(folder, `${entry.id}.json`));
-          if (pair.id !== entry.id || !valid(pair.codex?.id)) throw Error(`Invalid sync pair checkpoint in ${file}`);
+          if (pair.id !== entry.id) throw Error(`Invalid sync pair checkpoint in ${file}`);
+          if (!Object.hasOwn(entry, 'codex') && !Object.hasOwn(pair, 'codex') && valid(entry.claude) && pair.claude?.id === entry.claude
+            && ((valid(entry.antigravity) && pair.antigravity?.id === entry.antigravity)
+              || (entry.antigravity === undefined && pair.antigravity?.mirror && (pair.antigravity.id === null || valid(pair.antigravity.id))))) continue;
+          if (!valid(pair.codex?.id)) throw Error(`Invalid sync pair checkpoint in ${file}`);
           // A crash can leave the checkpoint's server-assigned ID ahead of the small registry.
           ids.add(pair.codex.id);
         }
+        if (!valid(id)) throw Error(`Invalid sync thread ID in ${file}; archive refused`);
+        ids.add(id); // Protect original Codex sides as well as mirrors, regardless of originator.
       }
     }
   }

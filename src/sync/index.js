@@ -7,7 +7,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { slug, activated } = require('./activation');
+const { slug, registrations } = require('./activation');
 const context = require('./context');
 const names = require('./names');
 const { humanClaude, userText, cleanText } = require('./messages');
@@ -20,10 +20,29 @@ const processCache = require('./process-cache');
 const { version } = require('./versions');
 const { createCodexMirror } = require('./codex-mirror');
 const { plain } = require('../agents/codex-path');
+const antigravity = require('./antigravity');
 const MARK = '[session-sync:v2:';
 const ELIGIBILITY_VERSION = 2;
 const digest = x => createHash('sha256').update(x).digest('hex');
-const other = kind => kind === 'claude' ? 'codex' : 'claude';
+const clients = ['claude', 'codex', 'antigravity'];
+const originOf = pair => clients.find(client => pair[client] && !pair[client].mirror);
+function incoming(pair, target, source) {
+  const endpoint = pair[target];
+  if (target !== 'antigravity' && source !== 'antigravity') return endpoint;
+  endpoint.incoming ||= {};
+  return endpoint.incoming[source] ||= { pending: [] };
+}
+async function incomingText(pair, kind, peers, journal, budget) {
+  const streams = peers.map(peer => incoming(pair, kind, peer)).filter(endpoint => endpoint.snapshot || endpoint.pending.length);
+  const blocks = [];
+  const limit = kind === 'claude' ? budget : Math.min(budget, delivery.LIMITS[kind]);
+  const share = streams.length > 1 ? Math.floor((limit - 2) / streams.length) : budget;
+  for (const stream of streams) {
+    const block = await delivery.output(kind, stream, journal, share, context);
+    if (block) blocks.push(block);
+  }
+  return blocks.join('\n\n');
+}
 const same = (a, b) => { const norm = x => process.platform === 'win32' ? path.resolve(x).toLowerCase() : path.resolve(x); return norm(a) === norm(b); };
 const within = (root, child) => { const rel = path.relative(root, child); return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); };
 const jsonl = rows => rows.map(JSON.stringify).join('\n') + '\n';
@@ -80,8 +99,8 @@ async function sharedClaudeMirrorConfig(input, config) {
   const mapping = registry.pairs.find(pair => pair.id === marker.pairId && pair.claude === marker.sessionId);
   if (!mapping) return config;
   const pair = await readJson(path.join(stateDir, `${mapping.id}.json`));
-  if (pair?.id !== mapping.id || pair.claude?.mirror !== true || pair.codex?.mirror
-    || pair.claude.id !== mapping.claude || pair.codex?.id !== mapping.codex
+  if (pair?.id !== mapping.id || pair.claude?.mirror !== true || !originOf(pair)
+    || clients.some(client => pair[client]?.id && pair[client].id !== mapping[client])
     || !pair.claude.file || !pair.claude.cwd || !await samePath(pair.claude.file, transcript)
     || !await samePath(pair.claude.cwd, config.cwd)) return config;
   return { ...config, stateDir };
@@ -187,6 +206,14 @@ function extract(kind, records, sessionId, context = {}) {
     if (r.message?.model) context.model = r.message.model;
     if ((r.type === 'turn_context' || r.type === 'session_meta') && r.payload?.model) context.model = r.payload.model;
     const index = (context.ordinal || 0) + localIndex;
+    if (kind === 'antigravity') {
+      if (typeof r.model === 'string') context.model = r.model;
+      const message = antigravity.messages(r);
+      if (message && !(r.step_index <= (context.seedThrough ?? 0) && message.role === 'user' && message.text === context.seedTitle)) {
+        push(`${r.step_index ?? index}:${r.created_at || ''}`, message.role, message.text);
+      }
+      continue;
+    }
     const compact = kind === 'codex' && (r.type === 'compacted' || (r.type === 'response_item' && r.payload?.type === 'compacted'));
     if (compact) {
       const p = r.payload || r;
@@ -315,20 +342,48 @@ function encode(kind, endpoint, entries) {
 }
 
 async function createMirror(pair, kind, config, events, options) {
-  const endpoint = pair[kind], title = names.title(pair[other(kind)], other(kind));
+  const origin = originOf(pair), source = pair[origin];
+  const endpoint = pair[kind], title = names.title(source, origin);
   endpoint.cwd = await canonical(config.cwd);
   if (kind === 'codex') {
     await createCodexMirror(endpoint, title, events, config, {
       env: options.env || process.env, connect: options.connectCodex || config.connectCodex,
-      checkpoint: options.checkpoint, confined, deadline: options.deadline, cutoff: pair.archiveSize, compactKey: pair.claude.active?.compactKey ?? null,
+      checkpoint: options.checkpoint, confined, deadline: options.deadline, cutoff: pair.archiveSize, compactKey: source.active?.compactKey ?? null,
     });
     endpoint.appliedTitle = title;
+    return;
+  }
+  if (kind === 'antigravity') {
+    if (!Object.hasOwn(endpoint, 'seedContext')) {
+      endpoint.seedTitle = title;
+      endpoint.seedContext = await options.seedText();
+      await options.checkpoint();
+    }
+    const seedPresent = async () => {
+      const brain = path.join(config.antigravityHome, 'brain');
+      const realBrain = await canonical(brain);
+      for (const file of antigravity.transcriptPaths(config.antigravityHome, endpoint.id)) {
+        const transcript = await canonical(file);
+        if (!same(transcript, path.join(realBrain, path.relative(brain, file)))) throw Error('Antigravity seed transcript path changed');
+        try {
+          for await (const row of rows(transcript)) if (antigravity.acknowledgements([row]).has('seed')) {
+            if (!row.content.includes(endpoint.seedContext)) throw Error('Antigravity saved incomplete mirror context');
+            endpoint.seedThrough = row.step_index;
+            return true;
+          }
+        } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      return false;
+    };
+    await antigravity.createMirror(endpoint, config, { ...options, seedPresent });
+    delete endpoint.seedContext;
+    endpoint.seeded = true;
     return;
   }
   const found = await version(kind, config, pair, options);
   if (typeof found === 'object') { found.cache[kind] = { value: found.value, at: Date.now() }; await write(found.file, JSON.stringify(found.cache)); }
   endpoint.version = typeof found === 'string' ? found : found.value;
-  endpoint.model = pair[other(kind)].extraction?.model || 'unknown';
+  endpoint.model = source.extraction?.model || 'unknown';
   const seed = encode(kind, endpoint, events);
   {
     if (!seed.some(row => row.type === 'user' && (typeof row.message.content === 'string'
@@ -351,7 +406,15 @@ async function createMirror(pair, kind, config, events, options) {
   }
   endpoint.seeded = true;
   endpoint.appliedTitle = title;
-  endpoint.pending = [];
+}
+
+function newMirror(kind, config) {
+  const endpoint = { cwd: config.cwd, mirror: true, seeded: false, pending: [] };
+  if (kind === 'antigravity') return { ...endpoint, id: null };
+  const id = randomUUID(), day = new Date().toISOString().slice(0, 10);
+  const file = kind === 'claude' ? path.join(config.claudeProjectsDir, slug(config.cwd), `${id}.jsonl`)
+    : path.join(config.codexSessionsDir, ...day.split('-'), `rollout-${day}T00-00-00-${id}.jsonl`);
+  return { ...endpoint, id, file };
 }
 
 async function lock(root, fn) {
@@ -370,7 +433,42 @@ function configuration(cwd, env = process.env) {
   const identity = process.platform === 'win32' ? cwd.toLowerCase() : cwd;
   const contextTokens = Number(env.SESSION_SYNC_CONTEXT_TOKENS || 50000);
   return { cwd, claudeHome, codexHome, contextTokens, claudeProjectsDir: path.join(claudeHome, 'projects'),
+    antigravityHome: path.join(home, '.gemini', 'antigravity-cli'),
     codexSessionsDir: path.join(codexHome, 'sessions'), stateDir: path.join(claudeHome, 'agent-kit', 'sync', digest(identity)) };
+}
+
+async function profileConfig(cwd, env) {
+  const config = configuration(cwd, env);
+  if (env.CLAUDE_CONFIG_DIR) return config;
+  const profiles = await readJson(path.join(config.codexHome, 'agent-kit', 'sync-profiles.json'), {});
+  const profile = Object.entries(profiles).find(([project]) => same(plain(project), config.cwd))?.[1];
+  if (profile === undefined) return config;
+  if (typeof profile !== 'string' || !path.isAbsolute(profile)) throw Error('Sync profile must be an absolute Claude config directory');
+  return configuration(config.cwd, { ...env, CLAUDE_CONFIG_DIR: profile });
+}
+
+async function seedHook(input, env) {
+  if (input?.hook_event_name !== 'PreInvocation') return null;
+  const output = { terminationBehavior: 'terminate' };
+  if (input.session_id !== env.SESSION_SYNC_ANTIGRAVITY_SEED) return output;
+  const stateDir = env.SESSION_SYNC_SEED_STATE_DIR, cwd = env.SESSION_SYNC_SEED_CWD;
+  if (!path.isAbsolute(stateDir || '') || !path.isAbsolute(cwd || '') || !await samePath(input.launch_cwd, cwd)) return output;
+  const config = await profileConfig(cwd, env);
+  const projects = await canonical(config.claudeProjectsDir);
+  const sharedState = path.join(path.dirname(projects), 'agent-kit', 'sync', path.basename(config.stateDir));
+  if (!await samePath(stateDir, config.stateDir) && (path.basename(projects).toLowerCase() !== 'projects' || !await samePath(stateDir, sharedState))) return output;
+  config.stateDir = stateDir;
+  return withConfig(config, async () => {
+    const registry = await readJson(await confined(path.join(config.stateDir, 'pairs.json')));
+    const entry = Array.isArray(registry?.pairs) && registry.pairs.find(pair => pair.antigravity === input.session_id);
+    if (!/^[\w-]+$/.test(entry?.id || '')) return output;
+    const pair = await readJson(await confined(path.join(config.stateDir, `${entry.id}.json`)));
+    const endpoint = pair?.antigravity;
+    if (endpoint?.id === input.session_id && endpoint.mirror && !endpoint.seeded && typeof endpoint.seedContext === 'string') {
+      output.injectSteps = [{ userMessage: `${antigravity.seedMark}\n${endpoint.seedContext}` }];
+    }
+    return output;
+  });
 }
 
 // Preserve byte offsets only through complete lines, including across UTF-8 boundaries.
@@ -425,7 +523,8 @@ async function processInteractive(kind, { run = promisify(execFile), platform = 
   }
   const cli = commands.filter(p => new RegExp(`^${kind}(\\.exe)?$`, 'i').test(p.name)
     || new RegExp(`(?:^|\\s)["']?[^"'\\s]*[\\\\/]${kind}(?:\\.js)?["']?(?:\\s|$)`, 'i').test(p.command || ''));
-  const excluded = kind === 'claude' ? /(?:^|\s)"?(?:-p|--print)"?(?:\s|=|$)/ : /(?:^|\s)"?(?:exec|review|app-server)"?(?:\s|$)/;
+  const excluded = kind === 'agy' ? /(?:^|\s)"?(?:-p|--print|--prompt|--input-format|--output-format|acp|--remote-agent)"?(?:\s|=|$)/
+    : kind === 'claude' ? /(?:^|\s)"?(?:-p|--print)"?(?:\s|=|$)/ : /(?:^|\s)"?(?:exec|review|app-server)"?(?:\s|=|$)/;
   return cli.length > 0 && !cli.some(p => typeof p.command !== 'string' || !p.command.trim() || excluded.test(p.command));
 }
 
@@ -451,51 +550,60 @@ async function append(file, text) {
 }
 
 async function hook(kind, input, config, options = {}) {
-  if (!['claude', 'codex'].includes(kind)) throw Error('Invalid client');
-  if (!input.session_id || !input.transcript_path || !input.cwd) return null;
-  if (!['SessionStart', 'UserPromptSubmit', 'Stop'].includes(input.hook_event_name)) return null;
+  if (!clients.includes(kind)) throw Error('Invalid client');
+  const isAgy = kind === 'antigravity';
+  if (isAgy) input = antigravity.fromHook(input);
   const env = options.env || process.env;
-  options = { ...options, deadline: Date.now() + 27000 };
+  if (isAgy && env.SESSION_SYNC_ANTIGRAVITY_SEED) return seedHook(input, env);
+  if (!input) return null;
+  if (!input.session_id || !input.transcript_path || !input.cwd) return null;
+  if (!(isAgy ? ['PreInvocation', 'Stop'] : ['SessionStart', 'UserPromptSubmit', 'Stop']).includes(input.hook_event_name)) return null;
+  options = { ...options, env, deadline: Date.now() + 27000 };
   // Environment and input exclusions are cheap and must override a cached interactive session.
   if (env.SESSION_SYNC_EXCLUDE || env.SESSION_SYNC_BROKER || input.agent_id || input.isSidechain || input.is_sidechain) return null;
   if (!config) {
-    config = configuration(input.cwd, env);
-    if (kind === 'codex' && !env.CLAUDE_CONFIG_DIR) {
-      const profiles = await readJson(path.join(config.codexHome, 'agent-kit', 'sync-profiles.json'), {});
-      const profile = Object.entries(profiles).find(([project]) => same(plain(project), config.cwd))?.[1];
-      if (profile !== undefined) {
-        if (typeof profile !== 'string' || !path.isAbsolute(profile)) throw Error('Sync profile must be an absolute Claude config directory');
-        config = configuration(config.cwd, { ...env, CLAUDE_CONFIG_DIR: profile });
-      }
-    }
+    config = kind === 'claude' ? configuration(input.cwd, env) : await profileConfig(input.cwd, env);
     if (kind === 'claude') {
       const project = await claudeProject(input, config);
       if (!same(project, config.cwd)) config = configuration(project, env);
       config = await sharedClaudeMirrorConfig(input, config);
     }
   } else if (!same(input.cwd, config.cwd)) return null;
-  if (!await activated(config)) return null;
+  const readyClients = await registrations(config);
+  readyClients.antigravity = isAgy || await antigravity.registered(config, same);
+  if (!readyClients[kind] || clients.filter(client => readyClients[client]).length < 2) return null;
+  if (isAgy) {
+    const expected = antigravity.transcriptPaths(config.antigravityHome, input.session_id);
+    const brain = await canonical(path.join(config.antigravityHome, 'brain'));
+    const transcript = await canonical(input.transcript_path);
+    const expectedReal = expected.map(file => path.join(brain, path.relative(path.join(config.antigravityHome, 'brain'), file)));
+    if (!expectedReal.some(file => same(file, transcript))) {
+      throw Error('Invalid Antigravity transcript path');
+    }
+  }
   const tokens = config.contextTokens ?? 50000;
   if (!Number.isFinite(tokens) || tokens < 512) throw Error('Sync context budget must be at least 512 tokens');
   const budget = Math.floor(tokens * 4);
   return withConfig(config, async () => {
-    const root = await canonical(kind === 'claude' ? config.claudeProjectsDir : config.codexSessionsDir);
+    const root = await canonical(isAgy ? path.join(config.antigravityHome, 'brain') : kind === 'claude' ? config.claudeProjectsDir : config.codexSessionsDir);
     const rel = path.relative(root, await canonical(input.transcript_path));
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw Error('Transcript outside configured client directory');
     return lock(config.stateDir, async () => {
       const registryFile = path.join(config.stateDir, 'pairs.json');
       const registry = await readJson(registryFile, { version: 3, pairs: [] });
       if (registry.version !== 3 || !Array.isArray(registry.pairs)) throw Error('Invalid pair registry; legacy state must be imported explicitly');
-      const mapping = registry.pairs.find(p => p[kind] === input.session_id);
+      let mapping = registry.pairs.find(p => p[kind] === input.session_id);
+      const newPair = !mapping;
       if (mapping && !/^[\w-]+$/.test(mapping.id)) throw Error('Invalid pair ID');
       let pair = mapping ? await readJson(path.join(config.stateDir, `${mapping.id}.json`)) : null;
       if (mapping && !pair) throw Error('Pair state missing');
+      if (pair && pair[kind]?.id !== input.session_id) throw Error('Invalid pair checkpoint');
       const beforePair = pair ? JSON.stringify(pair) : null;
       if (pair && ((pair[kind].file && !await samePath(pair[kind].file, input.transcript_path)) || !await samePath(pair[kind].cwd, config.cwd))) throw Error('Session transcript path changed');
       const reads = {};
       async function scan(client, endpoint) {
         if (endpoint.mirror && !endpoint.seeded) return null;
-        const clientRoot = await canonical(client === 'claude' ? config.claudeProjectsDir : config.codexSessionsDir);
+        const clientRoot = await canonical(client === 'antigravity' ? path.join(config.antigravityHome, 'brain') : client === 'claude' ? config.claudeProjectsDir : config.codexSessionsDir);
         const relative = path.relative(clientRoot, await canonical(endpoint.file));
         if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw Error('Transcript outside configured client directory');
         const legacyCompact = client === 'codex' && !endpoint.mirror
@@ -503,7 +611,7 @@ async function hook(kind, input, config, options = {}) {
         let read;
         try { read = await incremental(endpoint.file, endpoint.active && !legacyCompact ? endpoint.cursor : undefined); }
         catch (e) {
-          if (e.code === 'ENOENT' && kind === 'claude' && client === 'codex' && endpoint.mirror && endpoint.seeded
+          if (e.code === 'ENOENT' && kind !== 'codex' && client === 'codex' && endpoint.mirror && endpoint.seeded
             && endpoint.managed === 'app-server' && (!endpoint.createdBy || endpoint.createdBy === 'agent-kit-session-sync')) {
             let compressed;
             try { compressed = await fs.stat(await confined(`${endpoint.file}.zst`)); }
@@ -513,11 +621,18 @@ async function hook(kind, input, config, options = {}) {
               await write(path.join(config.stateDir, `${pair.id}.before-${endpoint.id}.json`), beforePair, true)
                 .catch(error => { if (error.code !== 'EEXIST') throw error; });
               pair.codex = { id: randomUUID(), cwd: config.cwd, mirror: true, seeded: false, pending: [] };
+              if (pair.antigravity?.active && originOf(pair) !== 'antigravity') {
+                incoming(pair, 'codex', 'antigravity').snapshot = context.snapshot(pair.antigravity.active, budget);
+              }
               return null;
             }
           }
-          if (e.code === 'ENOENT' && ((endpoint.mirror && !endpoint.seeded) || (client === 'claude' && input.hook_event_name === 'SessionStart'))) return null;
+          if (e.code === 'ENOENT' && (client === 'antigravity' || (endpoint.mirror && !endpoint.seeded) || (client === 'claude' && input.hook_event_name === 'SessionStart'))) return null;
           throw e;
+        }
+        if (client === 'antigravity') {
+          read.marks = antigravity.acknowledgements(read.records);
+          return read;
         }
         const meta = client === 'codex' ? read.records.find(r => r.type === 'session_meta')?.payload : read.records.find(r => r.sessionId);
         endpoint.meta = meta ? (client === 'claude' ? { sessionId: meta.sessionId, cwd: meta.cwd, version: meta.version }
@@ -535,25 +650,31 @@ async function hook(kind, input, config, options = {}) {
       if (decisions.changed) await write(decisions.file, JSON.stringify(decisions.state));
       const decisionKey = `${kind}:${digest(input.session_id)}`;
       const sourceEndpoint = pair?.[kind] || { id: input.session_id, file: input.transcript_path, cwd: config.cwd };
+      if (isAgy) sourceEndpoint.file ||= input.transcript_path;
       let cliIdentity = sourceEndpoint.cliIdentity;
-      if (input.hook_event_name === 'SessionStart' || sourceEndpoint.eligible === undefined) {
+      const start = isAgy ? input.hook_event_name === 'PreInvocation' : input.hook_event_name === 'SessionStart';
+      const processName = isAgy ? 'agy' : kind;
+      if (isAgy || start || sourceEndpoint.eligible === undefined) {
         cliIdentity = options.cliIdentity !== undefined ? options.cliIdentity
-          : options.interactive ? `test-parent:${process.ppid}` : await processCache.identity(kind);
+          : options.interactive ? `test-parent:${process.ppid}` : await processCache.identity(processName);
       }
       const decision = decisions.state.entries[decisionKey];
       if (!pair && cliIdentity && decision?.eligibilityVersion === ELIGIBILITY_VERSION && decision.cliIdentity === cliIdentity && same(decision.file, input.transcript_path)) return null;
+      const needsAdmission = sourceEndpoint.eligible === undefined || sourceEndpoint.eligibilityVersion !== ELIGIBILITY_VERSION
+        || ((isAgy || start) && (!cliIdentity || sourceEndpoint.cliIdentity !== cliIdentity));
+      if (isAgy && needsAdmission
+        && !await (options.interactive || (() => processInteractive(processName)))()) return null;
       reads[kind] = await scan(kind, sourceEndpoint);
       const source = reads[kind]?.records || [];
       const eligibilityRecords = kind === 'codex' ? [{ type: 'session_meta', payload: { ...sourceEndpoint.meta,
         ...(sourceEndpoint.mirror && sourceEndpoint.managed === 'app-server' && (!sourceEndpoint.createdBy || sourceEndpoint.createdBy === 'agent-kit-session-sync')
           ? { source: 'vscode', thread_source: 'user' } : {}) } }] : source;
-      if (!pair && (source.some(r => r.type === 'session-sync-mirror') || sourceEndpoint.meta?.session_sync?.mirror
+      if (!pair && (source.some(r => r.type === 'session-sync-mirror') || (isAgy && reads[kind]?.marks.size) || sourceEndpoint.meta?.session_sync?.mirror
         || (sourceEndpoint.meta?.originator === 'agent-kit-session-sync' && sourceEndpoint.meta?.thread_source !== 'user'))) {
         throw Error(`Orphan mirror: refusing mirror of mirror. Session ${input.session_id} has no pair in ${registryFile}`);
       }
-      if (sourceEndpoint.eligible === undefined || sourceEndpoint.eligibilityVersion !== ELIGIBILITY_VERSION
-        || (input.hook_event_name === 'SessionStart' && (!cliIdentity || sourceEndpoint.cliIdentity !== cliIdentity))) {
-        sourceEndpoint.eligible = await eligible(kind, input, eligibilityRecords, env, options.interactive);
+      if (needsAdmission) {
+        sourceEndpoint.eligible = await eligible(kind, input, eligibilityRecords, env, isAgy ? async () => true : options.interactive);
         sourceEndpoint.cliIdentity = cliIdentity;
         sourceEndpoint.eligibilityVersion = ELIGIBILITY_VERSION;
       }
@@ -567,14 +688,24 @@ async function hook(kind, input, config, options = {}) {
         return null;
       }
       if (!pair) {
-        const target = other(kind), id = randomUUID(), day = new Date().toISOString().slice(0, 10);
-        const file = target === 'claude'
-          ? path.join(config.claudeProjectsDir, slug(config.cwd), `${id}.jsonl`)
-          : path.join(config.codexSessionsDir, ...day.split('-'), `rollout-${day}T00-00-00-${id}.jsonl`);
-        pair = { id: randomUUID(), archiveSize: 0, known: [], [kind]: { ...sourceEndpoint, pending: [] },
-          [target]: { id, file, cwd: config.cwd, mirror: true, seeded: false, pending: [] } };
-        registry.pairs.push({ id: pair.id, claude: pair.claude.id, codex: pair.codex.id });
-      } else pair[kind] = sourceEndpoint;
+        pair = { id: randomUUID(), archiveSize: 0, known: [] };
+        mapping = { id: pair.id };
+        registry.pairs.push(mapping);
+      }
+      pair[kind] = sourceEndpoint;
+      pair[kind].pending ||= [];
+      const origin = originOf(pair);
+      if (!origin) throw Error('Pair source missing');
+      for (const client of clients) if (readyClients[client] && !pair[client]) {
+        pair[client] = newMirror(client, config);
+        if (!newPair || client === 'antigravity') pair[client].linking = true;
+      }
+      const pairFile = path.join(config.stateDir, `${pair.id}.json`);
+      const checkpoint = async () => {
+        for (const client of clients) if (pair[client]?.id) mapping[client] = pair[client].id;
+        await write(pairFile, JSON.stringify(pair));
+        await write(registryFile, JSON.stringify(registry));
+      };
       const journal = path.join(config.stateDir, `${pair.id}.events`), known = new Set(pair.known);
       // An interrupted append is uncommitted until the atomic pair checkpoint records its size.
       await confined(journal);
@@ -584,7 +715,10 @@ async function hook(kind, input, config, options = {}) {
         if (st.size > pair.archiveSize) await fs.truncate(journal, pair.archiveSize);
       } else { try { await fs.truncate(journal, 0); } catch (e) { if (e.code !== 'ENOENT') throw e; } }
       const additions = [];
-      for (const client of [kind, other(kind)]) {
+      const participants = clients.filter(client => pair[client]);
+      const peers = client => participants.filter(peer => peer !== client);
+      // Antigravity Stop determines which native steps have completed and can be exported.
+      for (const client of [kind, ...peers(kind).filter(peer => peer !== 'antigravity')]) {
         const endpoint = pair[client];
         const read = reads[client] || await scan(client, endpoint);
         if (!read) continue;
@@ -594,55 +728,61 @@ async function hook(kind, input, config, options = {}) {
         }
         if (!endpoint.mirror) names.observe(endpoint, client, read.records, read.reset);
         endpoint.extraction ||= {};
+        if (client === 'antigravity' && endpoint.seedTitle) {
+          endpoint.extraction.seedTitle = endpoint.seedTitle;
+          endpoint.extraction.seedThrough = endpoint.seedThrough;
+        }
         const events = extract(client, read.records, endpoint.id, endpoint.extraction);
         endpoint.cursor = read.cursor;
-        delivery.acknowledge(endpoint, read.marks);
+        for (const peer of peers(client)) delivery.acknowledge(incoming(pair, client, peer), read.marks);
         const rebuilding = !endpoint.active;
         endpoint.active ||= { tail: [], tailBytes: 0, summary: null, compactKey: null, omitted: false };
         for (const event of events) if (!known.has(event.key) || rebuilding) {
           const text = JSON.stringify(event) + '\n', length = Buffer.byteLength(text);
           const ref = { key: event.key, offset: pair.archiveSize, length, bytes: Buffer.byteLength(event.text) };
-          if (!known.has(event.key)) pair[other(client)].pending.push(ref);
+          if (!known.has(event.key)) for (const peer of peers(client)) incoming(pair, peer, client).pending.push(ref);
           context.update(endpoint, ref, event, budget);
           additions.push(text); pair.archiveSize += length; known.add(event.key);
         }
       }
       pair.known = [...known].slice(-256);
       if (additions.length) await append(journal, additions.join(''));
-      for (const client of ['claude', 'codex']) {
-        const endpoint = pair[client], active = pair[other(client)].active;
-        if (active && (((active.compactKey ?? null) !== (endpoint.compactAcknowledged ?? null) && active.compactKey !== endpoint.snapshot?.compactKey)
+      for (const client of participants) for (const peer of peers(client)) {
+        const endpoint = incoming(pair, client, peer), active = pair[peer].active;
+        if (active && ((pair[client].linking && (active.summary || active.tail.length))
+          || ((active.compactKey ?? null) !== (endpoint.compactAcknowledged ?? null) && active.compactKey !== endpoint.snapshot?.compactKey)
           || endpoint.pending.reduce((sum, ref) => sum + (ref.bytes ?? ref.length) + 120, 0) > budget - 1024)) {
           endpoint.snapshot = context.snapshot(active, budget); endpoint.pending = []; endpoint.inflight = [];
         }
       }
-      if (!pair.codex.mirror) await names.sourceName(pair.codex, config, { env, connect: options.connectCodex || config.connectCodex, refresh: input.hook_event_name === 'SessionStart' && kind === 'codex' });
-      const pairFile = path.join(config.stateDir, `${pair.id}.json`);
-      if (!mapping || ['claude', 'codex'].some(client => pair[client].mirror && !pair[client].seeded)) await write(pairFile, JSON.stringify(pair));
-      if (!mapping) await write(registryFile, JSON.stringify(registry));
-      for (const client of ['claude', 'codex']) if (pair[client].mirror && !pair[client].seeded) {
-        const active = pair[other(client)].active;
+      for (const client of participants) delete pair[client].linking;
+      if (pair.codex && !pair.codex.mirror) await names.sourceName(pair.codex, config, { env, connect: options.connectCodex || config.connectCodex, refresh: input.hook_event_name === 'SessionStart' && kind === 'codex' });
+      if (newPair || participants.some(client => pair[client].mirror && !pair[client].seeded)) await checkpoint();
+      for (const client of participants) if (readyClients[client] && pair[client].mirror && !pair[client].seeded) {
+        const active = pair[origin].active;
+        if (client === 'antigravity' && !active?.summary && !active?.tail.length) continue;
         const events = active && pair.archiveSize ? await context.materialize(journal, active, budget) : [];
         try {
-          await createMirror(pair, client, config, events, { ...options, checkpoint: async () => {
-            const entry = registry.pairs.find(entry => entry.id === pair.id); entry.codex = pair.codex.id;
-            await write(pairFile, JSON.stringify(pair)); await write(registryFile, JSON.stringify(registry));
-          } });
+          await createMirror(pair, client, config, events, { ...options, checkpoint,
+            seedText: () => incomingText(pair, client, peers(client), journal, budget) });
         } catch (error) {
-          if (client !== 'codex') throw error;
-          const message = `Codex mirror deferred: ${error.message || JSON.stringify(error)}\n`;
+          if (client === 'claude') throw error;
+          const message = `${client === 'codex' ? 'Codex' : 'Antigravity'} mirror deferred: ${error.message || JSON.stringify(error)}\n`;
           await fs.appendFile(await confined(path.join(config.stateDir, 'sync.log')), message, { mode: 0o600 });
           await write(pairFile, JSON.stringify(pair));
-          return null;
+          continue;
         }
-        pair[client].snapshot = null;
-        pair[client].compactAcknowledged = pair[client].seedState?.compactKey ?? active?.compactKey ?? null;
+        if (client === 'antigravity') continue;
+        const seeded = incoming(pair, client, origin);
+        seeded.snapshot = null;
+        seeded.pending = seeded.pending.filter(ref => ref.offset >= (pair[client].seedState?.cutoff ?? pair.archiveSize));
+        seeded.compactAcknowledged = pair[client].seedState?.compactKey ?? active?.compactKey ?? null;
         delete pair[client].seedState;
       }
-      for (const client of ['claude', 'codex']) {
+      for (const client of participants.filter(client => client !== 'antigravity')) {
         const endpoint = pair[client];
         if (!endpoint.mirror || !endpoint.seeded) continue;
-        const title = names.title(pair[other(client)], other(client));
+        const title = names.title(pair[origin], origin);
         if (endpoint.appliedTitle === title) continue;
         try {
           if (client === 'codex') await names.renameCodex(endpoint, title, config, { env, connect: options.connectCodex || config.connectCodex });
@@ -652,11 +792,12 @@ async function hook(kind, input, config, options = {}) {
       }
       let output = null;
       if (input.hook_event_name !== 'Stop') {
-        const text = await delivery.output(kind, pair[kind], journal, budget, context);
-        if (text) output = { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: text } };
+        const text = await incomingText(pair, kind, peers(kind), journal, budget);
+        if (text) output = isAgy ? { injectSteps: [{ userMessage: text }] }
+          : { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: text } };
       }
-      const checkpoint = JSON.stringify(pair);
-      if (checkpoint !== beforePair) await write(pairFile, checkpoint);
+      const afterPair = JSON.stringify(pair);
+      if (afterPair !== beforePair) await write(pairFile, afterPair);
       return output;
     });
   });

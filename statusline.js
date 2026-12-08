@@ -20,6 +20,7 @@ const HELP = `${pkg.name} ${pkg.version}
   (stdin)            render the status line from Claude Code JSON
   --preview          render with sample data in the current directory
   --codex-native     render a native footer from patched Codex JSON on stdin
+  --antigravity      render from Antigravity CLI statusLine JSON on stdin
   --codex            show a Codex panel from local session logs
   --codex --watch    refresh the panel every 2 seconds (q / Ctrl+C to exit)
   --session=ID|FILE  pin a Codex session UUID or JSONL file
@@ -28,6 +29,7 @@ const HELP = `${pkg.name} ${pkg.version}
   --list [--md]      list all widgets
   --init [--force]   write the default config to ${config.CONFIG_PATH}
   --install [--npx]  set statusLine + subagentStatusLine in ~/.claude/settings.json
+  --antigravity --install  set statusLine in ~/.gemini/antigravity-cli/settings.json
   --uninstall        restore the previous statusLine
   --subagent         subagentStatusLine mode (stdin: tasks)
 `;
@@ -106,11 +108,15 @@ async function main() {
   if (HARNESS === 'codex' && ['--install', '--uninstall', '--subagent'].some(flag)) {
     throw new Error('--install/--uninstall/--subagent apply to Claude Code; native Codex needs a patched CLI');
   }
+  if (HARNESS === 'antigravity' && (flag('--install') || flag('--uninstall'))) {
+    require('./src/antigravity').configureStatusline({ remove: flag('--uninstall'), log: (text) => process.stdout.write(text + '\n') });
+    return done('');
+  }
   if (flag('--install')) return done(install());
   if (flag('--uninstall')) return done(uninstall());
   if (flag('--init')) {
     if (fs.existsSync(config.CONFIG_PATH) && !flag('--force')) return done(`exists: ${config.CONFIG_PATH} (use --force)\n`);
-    config.save(HARNESS === 'codex' ? config.CODEX_DEFAULTS : config.DEFAULTS);
+    config.save(config.harnessDefaults());
     return done(`written: ${config.CONFIG_PATH}\n`);
   }
   if (flag('--configure') || args[0] === 'config') return require('./src/tui').run();
@@ -124,6 +130,7 @@ async function main() {
   }
 
   const cfg = config.load();
+  if (HARNESS === 'antigravity') return done((await require('./src/antigravity').renderAntigravity(readStdin(), cfg)).join('\n'));
   if (flag('--subagent')) return done(require('./src/subagent').renderSubagents(readStdin(), cfg).join('\n'));
   if (flag('--preview')) {
     const { sample, sampleSources } = require('./src/sample');

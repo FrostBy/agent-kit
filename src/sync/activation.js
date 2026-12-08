@@ -27,7 +27,7 @@ function projectPaths(text) {
   return projects;
 }
 
-async function activated(config) {
+async function codexRegistered(config) {
   const file = path.join(config.codexHome, 'config.toml');
   let stat;
   try { stat = await fs.stat(file); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
@@ -45,9 +45,22 @@ async function activated(config) {
     try { await fs.writeFile(temp, JSON.stringify({ identity, codex }), { mode: 0o600 }); await fs.rename(temp, cacheFile); }
     finally { await fs.rm(temp, { force: true }); }
   }
-  if (!codex) return false;
+  return codex;
+}
+
+async function claudeRegistered(config) {
   // Check directory existence even with an unchanged TOML: Claude may have just visited this cwd.
   try { return (await fs.stat(path.join(config.claudeProjectsDir, slug(config.cwd)))).isDirectory(); }
   catch (e) { if (e.code === 'ENOENT') return false; throw e; }
 }
-module.exports = { slug, projectPaths, activated };
+
+async function registrations(config) {
+  const [codex, claude] = await Promise.all([codexRegistered(config), claudeRegistered(config)]);
+  return { codex, claude };
+}
+
+async function activated(config) {
+  const { codex, claude } = await registrations(config);
+  return codex && claude;
+}
+module.exports = { slug, projectPaths, activated, registrations };
