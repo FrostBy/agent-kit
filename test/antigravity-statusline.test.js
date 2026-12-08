@@ -99,7 +99,7 @@ test('Antigravity statusline install is idempotent and restores only its setting
   assert.match(command, / --antigravity$/);
   if (process.platform === 'win32') assert.doesNotMatch(command, /"/);
   const footer = spawnSync(command, { shell: true, cwd: dir, input: JSON.stringify(snapshot()), encoding: 'utf8',
-    env: { ...process.env, HOME: dir, USERPROFILE: dir, AGENT_STATUSLINE_CONFIG: '' }, timeout: 5000 });
+    env: { ...process.env, HOME: dir, USERPROFILE: dir, AGENT_STATUSLINE_CONFIG: '', NO_COLOR: '1' }, timeout: 5000 });
   assert.equal(footer.status, 0, footer.stderr);
   assert.match(footer.stdout, /Test Model high.*ctx .*25% 50k\/200k/);
   assert.equal(installed.model, original.model);

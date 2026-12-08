@@ -149,7 +149,7 @@ test('WSL hook delivers events from the launch project and names the completed r
   const dir = path.join(tmp, 'claude-1000', '-mnt-z-example', 'owner', 'scratchpad');
   fs.mkdirSync(scratchpad(input, tmp, { AGENT_KIT_CLAUDE_UID: '1000' }), { recursive: true });
   assert.equal(scratchpad(input, tmp, env), dir);
-  const messages = [], options = { env, tmp, ...short, write: text => messages.push(text) };
+  const messages = [], options = { env, tmp, ...short, timeoutMin: 0.05, write: text => messages.push(text) };
   const waiting = hook(input, options);
   const base = path.join(dir, 'worker');
   const emit = eventWriter(base, 'worker');
