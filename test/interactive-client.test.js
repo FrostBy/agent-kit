@@ -125,13 +125,17 @@ test('Antigravity can approve a configured complete read-only shell command', ()
 });
 
 test('Antigravity readOnlyShell supports safe built-in reads and non-network mode with deny precedence', () => {
-  const decide = (command, { readOnlyShell = 'safe', sandbox = 'read-only', deny = [], args = command } = {}) => interactiveSandboxDecision('antigravity', {
-    type: 'approval',
-    params: {
-      toolCall: { kind: 'execute', name: 'run_command', rawInput: { CommandLine: command }, args: { CommandLine: args } },
-      options: [{ kind: 'allow_once', optionId: 'allow' }],
-    },
-  }, { cwd: path.resolve('project'), sandbox, readOnlyShell, shellCommands: { deny } });
+  const decide = (command, opts = {}) => {
+    const { readOnlyShell = 'safe', deny = [], args = command } = opts;
+    const sandbox = 'sandbox' in opts ? opts.sandbox : 'read-only';
+    return interactiveSandboxDecision('antigravity', {
+      type: 'approval',
+      params: {
+        toolCall: { kind: 'execute', name: 'run_command', rawInput: { CommandLine: command }, args: { CommandLine: args } },
+        options: [{ kind: 'allow_once', optionId: 'allow' }],
+      },
+    }, { cwd: path.resolve('project'), sandbox, readOnlyShell, shellCommands: { deny } });
+  };
 
   for (const cmd of [
     'ls antispam',
@@ -149,8 +153,14 @@ test('Antigravity readOnlyShell supports safe built-in reads and non-network mod
     'git tag -l "v0.*"',
     'git stash list',
     'git remote -v',
+    'git grep -n "loginUser\\|warmUpVisitorId" apps/ libs/',
+    'Get-ChildItem apps -Directory | Select-Object Name; git grep -n "foo\\|bar" apps/ | Select-String -NotMatch "baz"',
+    'Get-ChildItem -Directory | Select-Object Name; git log -n 5 --oneline; git status --short',
+    'Test-Path package.json; Get-ChildItem libs/core; git show --stat abc123',
+    'rg foo src | head -n 20 | sort | uniq -c',
   ]) {
-    assert.equal(decide(cmd), 'approve', `safe should approve: ${cmd}`);
+    assert.equal(decide(cmd), 'approve', `safe should approve in read-only: ${cmd}`);
+    assert.equal(decide(cmd, { sandbox: undefined }), 'approve', `safe should approve without --sandbox: ${cmd}`);
     assert.equal(decide(cmd, { readOnlyShell: 'off' }), null, `off should not auto-approve: ${cmd}`);
   }
 
@@ -166,16 +176,23 @@ test('Antigravity readOnlyShell supports safe built-in reads and non-network mod
     'git remote show origin',
     'rg --pre=evil pattern src',
     'ls antispam; rm -rf src',
-    'rg foo src | head',
+    'rg foo src | sort -o out.txt',
+    'rg foo src | uniq out.txt',
+    'Get-ChildItem dist/*.d.ts | ForEach-Object { $_.FullName }',
+    'git status || git reset --hard',
+    'git grep "$(whoami)" src',
     'cat a > b',
     './ls antispam',
     'curl https://example.invalid',
   ]) {
     assert.equal(decide(cmd), null, `safe must not approve: ${cmd}`);
+    assert.equal(decide(cmd, { sandbox: undefined }), null, `safe without sandbox must not approve: ${cmd}`);
   }
 
-  assert.equal(decide('rg foo src | Select-Object -First 20', { readOnlyShell: 'non-network' }), 'approve');
+  assert.equal(decide('rg foo src | ForEach-Object { $_.FullName }', { readOnlyShell: 'non-network' }), 'approve');
   assert.equal(decide('node --test test/sync.test.js', { readOnlyShell: 'non-network' }), 'approve');
+  assert.equal(decide('node --test test/sync.test.js', { readOnlyShell: 'non-network', sandbox: undefined }), null);
+  assert.equal(decide('ls antispam', { readOnlyShell: 'non-network', sandbox: undefined }), 'approve');
   assert.equal(decide('curl https://example.invalid', { readOnlyShell: 'non-network' }), null);
   assert.equal(decide('git fetch origin', { readOnlyShell: 'non-network' }), null);
   assert.equal(decide('nsenter --help', { readOnlyShell: 'non-network', deny: ['nsenter(?: .*)?'] }), 'deny');

@@ -28,10 +28,10 @@ The broker rechecks the policy for MCP permission requests and selects the clien
 
 When launched with `--sandbox read-only` or `--sandbox workspace-write` (without `--network`), the broker passes `--sandbox` to `agy acp` so Antigravity enforces its native terminal sandbox.
 
-For Antigravity workers launched with `--sandbox read-only`, set `connectors.antigravity.readOnlyShell` in the global policy:
-- `"off"` (default): standalone shell commands go to the orchestrator unless matched by `shellCommands.allow`.
-- `"safe"`: auto-approves standalone read-only inspection commands (`ls`, `dir`, `tree`, `rg` without `--pre`, `grep`, `cat`, `head`, `tail`, `wc`, `stat`, `file`, `jq`, PowerShell `Get-ChildItem`/`Get-Content`/`Select-String`, and read-only `git` subcommands including `git -C <path>`) with no shell chaining, redirections or variable expansion.
-- `"non-network"`: auto-approves any non-network shell command in `read-only` (including pipelines and test runners), while native file-write tools (`write_file`, `edit_file`, `delete_file`) remain denied and `shellCommands.deny` still takes precedence.
+For Antigravity workers, set `connectors.antigravity.readOnlyShell` in the global policy:
+- `"off"` (default): shell commands go to the orchestrator unless matched by `shellCommands.allow` or allowed by `--sandbox workspace-write`.
+- `"safe"`: auto-approves verified read-only inspection commands (in both `--sandbox read-only` and launches without `--sandbox`), including quote-aware `;` chains and `|` pipelines composed solely of read-only commands (`ls`, `dir`, `tree`, `rg` without `--pre`, `grep`, `cat`, `head`, `tail`, `wc`, `stat`, `file`, `jq`, PowerShell `Get-ChildItem`/`Get-Content`/`Select-String`/`Test-Path`, read-only `git` subcommands including `git -C <path>`) and pure filters (`Select-Object`, `Sort-Object`, `sort` without `-o`, `uniq` without output files, `cut`, `tr`) with no scriptblocks, redirections or variable/subshell expansion.
+- `"non-network"`: includes `"safe"` everywhere and additionally auto-approves any non-network shell command in `--sandbox read-only` (including test runners and scriptblocks), while native file-write tools (`write_file`, `edit_file`, `delete_file`) remain denied and `shellCommands.deny` still takes precedence.
 
 Project policies can only narrow `readOnlyShell` (`non-network` → `safe` → `off`).
 
