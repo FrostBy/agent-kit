@@ -693,11 +693,13 @@ function runInteractive() {
       const entry = interactiveRequest(opt.agent, msg);
       if (!entry) { client.respond(msg.id, undefined, { code: -32601, message: 'Unsupported agent request' }); return; }
       let permissions = opt;
-      if (opt.agent === 'antigravity' && entry.type === 'approval' && msg.params.toolCall?.name === 'call_mcp_tool') {
+      const tool = msg.params.toolCall?.name;
+      if (opt.agent === 'antigravity' && entry.type === 'approval' && typeof tool === 'string'
+        && (tool === 'call_mcp_tool' || tool.startsWith('mcp_') || tool === 'run_command')) {
         try {
-          const { readOnlyMcpTools } = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.connector, model: opt.model });
-          permissions = { ...opt, readOnlyMcpTools };
-        } catch (error) { log(`MCP policy: ${error.message}`); }
+          const policy = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.connector, model: opt.model });
+          permissions = { ...opt, ...policy };
+        } catch (error) { log(`Permission policy: ${error.message}`); }
       }
       const auto = interactiveSandboxDecision(opt.agent, entry, permissions);
       if (auto) {

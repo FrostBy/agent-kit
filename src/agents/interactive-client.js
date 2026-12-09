@@ -203,24 +203,39 @@ const NETWORK_TOOLS = new Set(['WebFetch', 'WebSearch']);
 const NETWORK_COMMAND = /\b(?:curl|wget|scp|ssh|ftp|nc)\b/i;
 const ANTIGRAVITY_NETWORK_COMMAND = /\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b|\bgit(?:\.exe)?\s+(?:fetch|pull|push|clone|ls-remote)\b/i;
 const ANTIGRAVITY_WRITE_KINDS = new Set(['edit', 'delete', 'move']);
+const canApprove = options => {
+  const option = Array.isArray(options) && options.find(option => option?.kind === 'allow_once');
+  return typeof option?.optionId === 'string' && option.optionId;
+};
 
-function antigravityMcpDecision({ toolCall, options }, sandbox, readOnlyMcpTools) {
+function antigravityMcpDecision({ toolCall, options }, sandbox, readOnlyMcpTools, allowAll) {
   if (sandbox === 'read-only' && ANTIGRAVITY_WRITE_KINDS.has(toolCall.kind)) return 'deny';
-  if (toolCall.name !== 'call_mcp_tool' || toolCall.kind !== 'execute') return null;
-  const { ServerName: server, ToolName: tool } = toolCall.rawInput || {};
-  if (typeof server !== 'string' || typeof tool !== 'string' || !readOnlyMcpTools.includes(`${server}/${tool}`)) return null;
-  const args = toolCall.args;
-  if ((args?.ServerName !== undefined && args.ServerName !== server) || (args?.ToolName !== undefined && args.ToolName !== tool)) return null;
-  const once = Array.isArray(options) && options.find(option => option?.kind === 'allow_once');
-  return typeof once?.optionId === 'string' && once.optionId ? 'approve' : null;
+  if (toolCall.kind !== 'execute') return null;
+  if (toolCall.name === 'call_mcp_tool') {
+    const { ServerName: server, ToolName: tool } = toolCall.rawInput || {};
+    if (typeof server !== 'string' || !server || typeof tool !== 'string' || !tool
+      || (!allowAll && !readOnlyMcpTools.includes(`${server}/${tool}`))) return null;
+    const args = toolCall.args;
+    if ((args?.ServerName !== undefined && args.ServerName !== server) || (args?.ToolName !== undefined && args.ToolName !== tool)) return null;
+  } else if (!allowAll) return null;
+  return canApprove(options) ? 'approve' : null;
 }
 
-function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, readOnlyMcpTools = [] } = {}) {
+function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode,
+  readOnlyMcpTools = [], allowAllMcpTools = false, shellCommands = {} } = {}) {
   if (!entry || entry.type !== 'approval' || !cwd) return null;
   const p = entry.params || {};
   const name = p.toolCall?.name;
   if (agent === 'antigravity' && (name === 'call_mcp_tool' || (typeof name === 'string' && name.startsWith('mcp_')))) {
-    return antigravityMcpDecision(p, sandbox, readOnlyMcpTools);
+    return antigravityMcpDecision(p, sandbox, readOnlyMcpTools, allowAllMcpTools && sandbox !== 'read-only' && mode !== 'plan');
+  }
+  if (agent === 'antigravity' && name === 'run_command' && p.toolCall.kind === 'execute') {
+    const command = p.toolCall.rawInput?.CommandLine, supplied = p.toolCall.args?.CommandLine;
+    const matches = (patterns, value) => typeof value === 'string'
+      && patterns?.some(pattern => new RegExp(`^(?:${pattern})$`).test(value));
+    if (matches(shellCommands.deny, command) || matches(shellCommands.deny, supplied)) return 'deny';
+    if (supplied !== undefined && supplied !== command) return null;
+    if (matches(shellCommands.allow, command) && !/[\r\n;&|<>$`%!]/.test(command) && canApprove(p.options)) return 'approve';
   }
   if (!['read-only', 'workspace-write'].includes(sandbox)) return null;
   const inside = file => {

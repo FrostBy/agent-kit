@@ -22,6 +22,10 @@ Use `connectors.antigravity.readOnlyMcpTools` to let the broker answer an ACP pe
 {"connectors":{"antigravity":{"readOnlyMcpTools":["indexer/search"]}}}
 ```
 
-The broker rechecks the list when a structured `call_mcp_tool` request arrives and selects the client's `allow_once` option on a match. Other MCP requests go to the orchestrator. Shell approval follows the launch policy. For Antigravity sessions outside the broker, configure `mcp(server/tool)` in the CLI's own `permissions.allow` instead.
+Set `connectors.antigravity.allowAllMcpTools` to `true` in the global policy to approve every MCP tool in ordinary broker runs. This grants access to tools that can change files and remote data. A project can turn it off or restrict approvals to its `readOnlyMcpTools` subset. Explicit `--sandbox read-only` and `--mode plan` use the exact list.
+
+The broker rechecks the policy for MCP permission requests and selects the client's `allow_once` option on a match. For Antigravity sessions outside the broker, use the CLI's own `permissions.allow`. The wildcard rule is `mcp(*)`.
+
+Use `connectors.antigravity.shellCommands.allow` and `.deny` to configure the broker's decisions for specific shell commands, including workers launched with `--sandbox read-only`. Regular expressions match the entire command. Deny takes precedence. The broker only grants one-time approval for a standalone command. A project can narrow the allow list and add deny rules.
 
 The global connector can set `executable` to a native binary path, useful for npm-installed CLIs on Windows. Project policies cannot change executables. An explicit `AGENT_BROKER_OPENCODE` environment override takes precedence. OpenCode uses the V2 ACP protocol; no Console provider or API key is added to Codex.

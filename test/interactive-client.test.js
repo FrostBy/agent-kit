@@ -84,9 +84,9 @@ test('Antigravity auto-approval requires a trusted structured MCP call and a one
   const rawInput = { ServerName: 'indexer', ToolName: 'search', Arguments: '{}' };
   const toolCall = { kind: 'execute', name: 'call_mcp_tool', title: 'MCP Tool search', rawInput, args: rawInput };
   const once = [{ kind: 'allow_once', optionId: 'allow' }];
-  const decide = (tool = toolCall, { allow = ['indexer/search'], options = once, sandbox } = {}) => interactiveSandboxDecision('antigravity',
+  const decide = (tool = toolCall, { allow = ['indexer/search'], options = once, sandbox, mode, allowAllMcpTools } = {}) => interactiveSandboxDecision('antigravity',
     interactiveRequest('antigravity', { method: 'session/request_permission', params: { toolCall: tool, options } }),
-    { cwd: path.resolve('project'), sandbox, readOnlyMcpTools: allow });
+    { cwd: path.resolve('project'), sandbox, mode, readOnlyMcpTools: allow, allowAllMcpTools });
   assert.equal(decide(), 'approve');
   assert.equal(decide(toolCall, { sandbox: 'read-only' }), 'approve');
   assert.equal(decide(toolCall, { allow: [], sandbox: 'workspace-write' }), null);
@@ -97,6 +97,29 @@ test('Antigravity auto-approval requires a trusted structured MCP call and a one
   assert.equal(decide({ ...toolCall, name: 'run_command' }, { sandbox: 'read-only' }), null);
   assert.equal(decide({ ...toolCall, kind: 'edit' }, { sandbox: 'read-only' }), 'deny');
   assert.equal(decide(toolCall, { options: [{ kind: 'allow_always', optionId: 'always' }] }), null);
+  const broad = { allow: [], allowAllMcpTools: true };
+  assert.equal(decide(toolCall, broad), 'approve');
+  assert.equal(decide({ ...toolCall, name: 'mcp_indexer_search' }, broad), 'approve');
+  assert.equal(decide(toolCall, { ...broad, sandbox: 'read-only' }), null);
+  assert.equal(decide(toolCall, { ...broad, mode: 'plan' }), null);
+  assert.equal(decide({ ...toolCall, name: 'run_command' }, broad), null);
+  assert.equal(decide({ ...toolCall, args: { ...rawInput, ToolName: 'edit' } }, broad), null);
+});
+
+test('Antigravity can approve a configured complete read-only shell command', () => {
+  const decide = (command, args = command) => interactiveSandboxDecision('antigravity', { type: 'approval', params: {
+    toolCall: { kind: 'execute', name: 'run_command', rawInput: { CommandLine: command }, args: { CommandLine: args } },
+    options: [{ kind: 'allow_once', optionId: 'allow' }],
+  } }, { cwd: path.resolve('project'), sandbox: 'read-only',
+    shellCommands: { allow: ['git(?: -C (?:"[^"]+"|[^ ]+))? status(?: --short)?'], deny: ['git status --short'] } });
+  assert.equal(decide('git status'), 'approve');
+  assert.equal(decide('git -C "C:/sample repo" status --short'), 'approve');
+  assert.equal(decide('git -C "C:/sample repo" reset --hard'), null);
+  assert.equal(decide('git status --short; git reset --hard'), null);
+  assert.equal(decide('git -C "$(Get-Location)" status'), null);
+  assert.equal(decide('git status', 'git reset'), null);
+  assert.equal(decide('git status --short'), 'deny');
+  assert.equal(decide('git status', 'git status --short'), 'deny');
 });
 test('Claude keeps stdin open after result and routes can_use_tool, answers, denial and interrupt', async t => {
   const f = fixture(t, 'claude'); await f.client.ready;

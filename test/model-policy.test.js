@@ -84,9 +84,9 @@ test('Antigravity project policies can only narrow exact trusted MCP pairs', t =
   fs.mkdirSync(cwd, { recursive: true });
   const global = path.join(root, '.config', 'agent-kit', 'agents.json');
   const project = dir => path.join(dir, '.agent-kit', 'agents.json');
-  const write = (file, readOnlyMcpTools) => {
+  const write = (file, readOnlyMcpTools, allowAllMcpTools, shellCommands) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools } } }));
+    fs.writeFileSync(file, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools, allowAllMcpTools, shellCommands } } }));
   };
   const trusted = () => resolve({ env, cwd, connector: 'antigravity' }).readOnlyMcpTools;
   assert.deepEqual(trusted(), []);
@@ -100,4 +100,20 @@ test('Antigravity project policies can only narrow exact trusted MCP pairs', t =
   assert.deepEqual(trusted(), []);
   write(global, ['indexer/*']);
   assert.throws(trusted, /expected exact server\/tool pairs/);
+
+  const allowAll = () => resolve({ env, cwd, connector: 'antigravity' }).allowAllMcpTools;
+  write(global, undefined, true);
+  assert.equal(allowAll(), false);
+  write(project(umbrella), undefined, false);
+  write(project(cwd), undefined, true);
+  assert.equal(allowAll(), false);
+  write(project(umbrella), undefined, undefined);
+  assert.equal(allowAll(), true);
+  write(global, undefined, undefined);
+  assert.equal(allowAll(), false);
+  const shellCommands = () => resolve({ env, cwd, connector: 'antigravity' }).shellCommands;
+  write(global, undefined, undefined, { allow: ['git status', 'git diff'], deny: ['nsenter'] });
+  write(project(umbrella), undefined, undefined, { allow: ['git status'], deny: ['git push'] });
+  write(project(cwd), undefined, undefined, { allow: ['git status', 'git diff'] });
+  assert.deepEqual(shellCommands(), { allow: ['git status'], deny: ['nsenter', 'git push'] });
 });
