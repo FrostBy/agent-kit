@@ -7,7 +7,7 @@ const path = require('node:path');
 const { connectInteractive, interactiveRequest, interactiveResult, interactiveSandboxDecision } = require('../src/agents/interactive-client');
 const { connectOwner } = require('../src/agents/mesh-owner');
 
-function fixture(t, agent) {
+function fixture(t, agent, mode) {
   const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
   const writes = [], requests = [];
   const send = msg => proc.stdout.write(JSON.stringify(msg) + '\n');
@@ -18,7 +18,7 @@ function fixture(t, agent) {
     if (agent === 'claude' && msg.type === 'control_request') queueMicrotask(() => send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } }));
   });
   let args;
-  const client = connectInteractive({ agent, sessionId: 'saved-session', cwd: '/project', env: { CODEX_THREAD_ID: 'owner', CLAUDECODE: '1' },
+  const client = connectInteractive({ agent, mode, sessionId: 'saved-session', cwd: '/project', env: { CODEX_THREAD_ID: 'owner', CLAUDECODE: '1' },
     spawn(exe, argv, options) { args = argv; assert.equal(options.env.CODEX_THREAD_ID, undefined); assert.equal(options.env.CLAUDECODE, undefined); return proc; },
     onRequest: msg => requests.push(msg) });
   t.after(() => client.close());
@@ -79,9 +79,29 @@ test('Antigravity native write permissions honor sandbox boundaries and network 
   }
   assert.equal(decide({ kind: 'execute', rawInput: { CommandLine: 'git status --short' } }), 'approve');
 });
+
+test('Antigravity auto-approval requires a trusted structured MCP call and a one-time option', () => {
+  const rawInput = { ServerName: 'indexer', ToolName: 'search', Arguments: '{}' };
+  const toolCall = { kind: 'execute', name: 'call_mcp_tool', title: 'MCP Tool search', rawInput, args: rawInput };
+  const once = [{ kind: 'allow_once', optionId: 'allow' }];
+  const decide = (tool = toolCall, { allow = ['indexer/search'], options = once, sandbox } = {}) => interactiveSandboxDecision('antigravity',
+    interactiveRequest('antigravity', { method: 'session/request_permission', params: { toolCall: tool, options } }),
+    { cwd: path.resolve('project'), sandbox, readOnlyMcpTools: allow });
+  assert.equal(decide(), 'approve');
+  assert.equal(decide(toolCall, { sandbox: 'read-only' }), 'approve');
+  assert.equal(decide(toolCall, { allow: [], sandbox: 'workspace-write' }), null);
+  assert.equal(decide({ ...toolCall, rawInput: { ...rawInput, ServerName: 'other' } }), null);
+  assert.equal(decide({ ...toolCall, args: { ...rawInput, ToolName: 'edit' } }), null);
+  assert.equal(decide({ ...toolCall, rawInput: undefined }), null);
+  assert.equal(decide({ ...toolCall, name: 'mcp_indexer_search' }, { sandbox: 'workspace-write' }), null);
+  assert.equal(decide({ ...toolCall, name: 'run_command' }, { sandbox: 'read-only' }), null);
+  assert.equal(decide({ ...toolCall, kind: 'edit' }, { sandbox: 'read-only' }), 'deny');
+  assert.equal(decide(toolCall, { options: [{ kind: 'allow_always', optionId: 'always' }] }), null);
+});
 test('Claude keeps stdin open after result and routes can_use_tool, answers, denial and interrupt', async t => {
   const f = fixture(t, 'claude'); await f.client.ready;
   assert(f.args().includes('--resume')); assert(!f.args().includes('--dangerously-skip-permissions'));
+  assert(!f.args().includes('--permission-mode'));
   for (const action of ['answer', 'deny', 'approve']) {
     const done = f.client.prompt(action); await new Promise(r => setImmediate(r));
     const request = { tool_name: action === 'answer' ? 'AskUserQuestion' : 'Bash', input: action === 'answer' ? { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] } : { command: 'echo hi' } };
@@ -253,6 +273,34 @@ for (const agent of ['opencode', 'antigravity']) test(`${agent} ACP reports unsu
   }
 });
 
+
+test('Claude receives an explicitly requested native plan mode', async t => {
+  const f = fixture(t, 'claude', 'plan'); await f.client.ready;
+  const at = f.args().indexOf('--permission-mode');
+  assert(at >= 0);
+  assert.equal(f.args()[at + 1], 'plan');
+});
+
+test('Antigravity applies native plan mode before prompting and rejects an unconfirmed mode', async () => {
+  for (const confirmed of [true, false]) {
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+    const writes = [];
+    proc.stdin.on('data', data => {
+      const request = JSON.parse(data); writes.push(request);
+      const result = request.method === 'initialize' ? { agentCapabilities: { loadSession: true } }
+        : request.method === 'session/set_config_option' ? { configOptions: [{ id: 'mode', currentValue: confirmed ? 'plan' : 'default' }] }
+        : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : { sessionId: 'saved-session' };
+      queueMicrotask(() => proc.stdout.write(JSON.stringify({ id: request.id, result }) + '\n'));
+    });
+    const client = connectInteractive({ agent: 'antigravity', cwd: '/project', sessionId: 'saved-session', mode: 'plan', spawn: () => proc });
+    try {
+      if (confirmed) await client.prompt('Review');
+      else await assert.rejects(client.prompt('Review'), /did not confirm mode plan/);
+      assert.deepEqual(writes.map(r => r.method), ['initialize', 'session/load', 'session/set_config_option', ...(confirmed ? ['session/prompt'] : [])]);
+      assert.deepEqual(writes[2].params, { sessionId: 'saved-session', configId: 'mode', value: 'plan' });
+    } finally { await client.close(); }
+  }
+});
 
 for (const agent of ['opencode', 'antigravity']) test(`${agent} closes its session only when initialize advertises close`, async () => {
   for (const close of [false, true]) {

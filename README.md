@@ -117,7 +117,7 @@ node scripts/agents/broker.js --agent codex --name reviewer --state /tmp/scratch
 
 Brokers exit after 15 idle minutes (`--idle-min` overrides); `send` revives a dead broker using its saved settings and session ID. Mesh hooks ignore normal/idle exits; the synchronous SessionEnd hook closes session brokers, and a detected owner PID also binds their lifetime.
 
-**Interactive mesh.** Use `broker.js answer|approve|deny --name X --state DIR --request ID` for pending requests. `interrupt/exit` work during a turn. Codex's `--approval-policy` defaults to `never`. `node install.js --only broker` installs the Claude wake hook for SessionStart, PostToolUse and Stop. It can deliver a result while the worker process is still running. See [setup and the live validation matrix](docs/agent-mesh.md).
+**Interactive mesh.** Use `broker.js answer|approve|deny --name X --state DIR --request ID` for pending requests. `interrupt/exit` work during a turn. Workers use the client's configured approval policy by default. `--mode plan` selects native planning in Codex, Claude or Antigravity. `node install.js --only broker` installs the Claude wake hook for SessionStart, PostToolUse and Stop. It can deliver a result while the worker process is still running. See [setup and the live validation matrix](docs/agent-mesh.md).
 
 **Session sync** is off by default, including with `--yes`:
 

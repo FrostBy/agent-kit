@@ -12,12 +12,13 @@ function antigravityExecutable(env) {
 }
 
 // Both CLIs keep stdin open between turns. Only protocol ACKs have a deadline.
-function connectInteractive({ agent, env = process.env, cwd, sessionId, model, spawn = defaultSpawn,
+function connectInteractive({ agent, env = process.env, cwd, sessionId, model, mode, spawn = defaultSpawn,
   onRequest, onUpdate = () => {}, onSession = () => {}, onDisconnect = () => {}, log = () => {}, timeout = 30000 }) {
   const kimi = agent === 'kimi', antigravity = agent === 'antigravity', acp = kimi || agent === 'opencode' || antigravity;
   const args = acp ? [...(kimi && model ? ['-m', model] : []), 'acp']
     : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--permission-prompt-tool', 'stdio', ...(sessionId ? ['--resume', sessionId] : []), ...(model ? ['--model', model] : [])];
+      '--permission-prompt-tool', 'stdio', ...(mode ? ['--permission-mode', mode] : []),
+      ...(sessionId ? ['--resume', sessionId] : []), ...(model ? ['--model', model] : [])];
   const childEnv = { ...env, SESSION_SYNC_BROKER: '1' };
   delete childEnv.CODEX_THREAD_ID;
   delete childEnv.CLAUDECODE;
@@ -100,6 +101,12 @@ function connectInteractive({ agent, env = process.env, cwd, sessionId, model, s
       onSession(currentSession);
       if (antigravity && model) await request('session/set_model', { sessionId: currentSession, modelId: model });
       else if (!kimi && model) await request('session/set_config_option', { sessionId: currentSession, configId: 'model', value: model });
+      if (antigravity && mode) {
+        const result = await request('session/set_config_option', { sessionId: currentSession, configId: 'mode', value: mode });
+        if (result?.configOptions?.find(option => option.id === 'mode')?.currentValue !== mode) {
+          throw Error(`Antigravity ACP did not confirm mode ${mode}`);
+        }
+      }
     } else await request('initialize', { hooks: {}, sdkMcpServers: [] });
   })();
   return {
@@ -195,13 +202,31 @@ const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const NETWORK_TOOLS = new Set(['WebFetch', 'WebSearch']);
 const NETWORK_COMMAND = /\b(?:curl|wget|scp|ssh|ftp|nc)\b/i;
 const ANTIGRAVITY_NETWORK_COMMAND = /\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b|\bgit(?:\.exe)?\s+(?:fetch|pull|push|clone|ls-remote)\b/i;
-function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network } = {}) {
-  if (!entry || entry.type !== 'approval' || !['read-only', 'workspace-write'].includes(sandbox) || !cwd) return null;
+const ANTIGRAVITY_WRITE_KINDS = new Set(['edit', 'delete', 'move']);
+
+function antigravityMcpDecision({ toolCall, options }, sandbox, readOnlyMcpTools) {
+  if (sandbox === 'read-only' && ANTIGRAVITY_WRITE_KINDS.has(toolCall.kind)) return 'deny';
+  if (toolCall.name !== 'call_mcp_tool' || toolCall.kind !== 'execute') return null;
+  const { ServerName: server, ToolName: tool } = toolCall.rawInput || {};
+  if (typeof server !== 'string' || typeof tool !== 'string' || !readOnlyMcpTools.includes(`${server}/${tool}`)) return null;
+  const args = toolCall.args;
+  if ((args?.ServerName !== undefined && args.ServerName !== server) || (args?.ToolName !== undefined && args.ToolName !== tool)) return null;
+  const once = Array.isArray(options) && options.find(option => option?.kind === 'allow_once');
+  return typeof once?.optionId === 'string' && once.optionId ? 'approve' : null;
+}
+
+function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, readOnlyMcpTools = [] } = {}) {
+  if (!entry || entry.type !== 'approval' || !cwd) return null;
+  const p = entry.params || {};
+  const name = p.toolCall?.name;
+  if (agent === 'antigravity' && (name === 'call_mcp_tool' || (typeof name === 'string' && name.startsWith('mcp_')))) {
+    return antigravityMcpDecision(p, sandbox, readOnlyMcpTools);
+  }
+  if (!['read-only', 'workspace-write'].includes(sandbox)) return null;
   const inside = file => {
     const relative = path.relative(cwd, path.resolve(cwd, file));
     return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
   };
-  const p = entry.params || {};
   let write = false, net = false, files = [];
   if (agent === 'claude') {
     const tool = p.tool_name || '';
@@ -216,7 +241,7 @@ function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network } = {}
     net = /webfetch|websearch/i.test(`${title} ${text}`) || NETWORK_COMMAND.test(text);
     if (agent === 'antigravity') {
       const tool = p.toolCall;
-      write ||= ['edit', 'delete', 'move'].includes(tool?.kind) || /\b(?:write_file|edit_file|delete_file|move_file)\b/i.test(title);
+      write ||= ANTIGRAVITY_WRITE_KINDS.has(tool?.kind) || /\b(?:write_file|edit_file|delete_file|move_file)\b/i.test(title);
       net ||= tool?.kind === 'fetch' || /\b(?:read_url|search_web)\b/i.test(title);
       if (tool?.kind === 'execute' || tool?.name === 'run_command' || typeof tool?.rawInput?.CommandLine === 'string') {
         const command = [title, text, tool.rawInput?.CommandLine, tool.args?.CommandLine].filter(value => typeof value === 'string').join(' ');

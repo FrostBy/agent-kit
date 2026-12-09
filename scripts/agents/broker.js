@@ -51,12 +51,11 @@ for (let i = 0; i < argv.length; i++) {
   else throw new Error(`unknown arg ${k}`);
 }
 if (!opt.name || !opt.state || (!opt.prompt && !opt.resume)) {
-  console.error('usage: agent-broker --agent codex|kimi|claude|opencode|antigravity --name X --state DIR --prompt FILE [--cwd DIR] [--model M] [--effort E] [--mode default|plan (codex only)] [--sandbox read-only|workspace-write] [--network] [--search] [--image PNG]... [--idle-min 15] [--kimi-print] [--claude-config-dir DIR]...');
+  console.error('usage: agent-broker --agent codex|kimi|claude|opencode|antigravity --name X --state DIR --prompt FILE [--cwd DIR] [--model M] [--effort E] [--mode default|plan (codex, claude, antigravity)] [--sandbox read-only|workspace-write] [--network] [--search] [--image PNG]... [--idle-min 15] [--kimi-print] [--claude-config-dir DIR]...');
   process.exit(2);
 }
 if (!/^[\w-]+$/.test(opt.name)) throw Error('Invalid agent name');
-opt.approvalPolicy ??= 'never';
-if (!['never', 'on-request', 'on-failure', 'untrusted'].includes(opt.approvalPolicy)) throw Error('Invalid --approval-policy');
+if (opt.approvalPolicy !== undefined && !['never', 'on-request', 'on-failure', 'untrusted'].includes(opt.approvalPolicy)) throw Error('Invalid --approval-policy');
 const requestedCwd = opt.cwd;
 opt.cwd = path.resolve(opt.cwd ?? process.cwd());
 opt.idleMin ??= 15;
@@ -76,11 +75,14 @@ if (opt.resume && previous) {
   }
   if (opt.model !== undefined && opt.model !== previous.launch?.model) throw Error('Cannot change model on resume');
   opt.agent = savedConnector; opt.model = previous.launch?.model;
+  opt.mode ??= previous.launch?.mode;
 }
 const policy = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.agent, model: opt.model });
 opt.agent = policy.agent; opt.connector = policy.connector;
 if (policy.executable) process.env[`AGENT_BROKER_${opt.agent.toUpperCase()}`] ||= policy.executable;
-if (opt.mode !== undefined && (opt.agent !== 'codex' || !['default', 'plan'].includes(opt.mode))) throw Error('Invalid --mode: expected default|plan for --agent codex');
+if (opt.mode !== undefined && (!['codex', 'claude', 'antigravity'].includes(opt.agent) || !['default', 'plan'].includes(opt.mode))) {
+  throw Error('Invalid --mode: expected default|plan for --agent codex, claude, or antigravity');
+}
 if (opt.agent === 'codex') opt.mode ??= 'default';
 fs.mkdirSync(inbox, { recursive: true });
 if (opt.resume && (previous?.agent !== opt.agent || !(opt.agent === 'codex' ? previous?.threadId : previous?.sessionId))) throw Error('Cannot resume: no saved threadId/sessionId');
@@ -243,10 +245,9 @@ function runCodex() {
     if (opt.search) config.web_search = 'live';
     return {
       cwd: opt.cwd,
-      approvalPolicy: opt.approvalPolicy,
-      // Если в config.toml пользователя approvals_reviewer = "auto_review", Codex
-      // сам одобрит запрос, и он не доедет до оркестратора. Явно фиксируем "user".
-      ...(opt.approvalPolicy !== 'never' ? { approvalsReviewer: 'user' } : {}),
+      ...(opt.approvalPolicy !== undefined ? { approvalPolicy: opt.approvalPolicy } : {}),
+      // An explicit approval override routes approvals to the orchestrator.
+      ...(opt.approvalPolicy && opt.approvalPolicy !== 'never' ? { approvalsReviewer: 'user' } : {}),
       ...(opt.model ? { model: opt.model } : {}),
       ...(opt.sandbox ? { sandbox: opt.sandbox } : {}),
       ...(Object.keys(config).length ? { config } : {}),
@@ -681,7 +682,7 @@ function runInteractive() {
     shutdownCodex = null; exit(status, code, reason);
   };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => void done('done'));
-  client = connectInteractive({ agent: opt.agent, env: process.env, cwd: opt.cwd, model: opt.model,
+  client = connectInteractive({ agent: opt.agent, env: process.env, cwd: opt.cwd, model: opt.model, mode: opt.mode,
     sessionId: opt.resume ? state.sessionId : undefined, spawn, log,
     onSession: id => { state.sessionId = id; save(); },
     onRequest: msg => {
@@ -691,7 +692,14 @@ function runInteractive() {
       }
       const entry = interactiveRequest(opt.agent, msg);
       if (!entry) { client.respond(msg.id, undefined, { code: -32601, message: 'Unsupported agent request' }); return; }
-      const auto = interactiveSandboxDecision(opt.agent, entry, opt);
+      let permissions = opt;
+      if (opt.agent === 'antigravity' && entry.type === 'approval' && msg.params.toolCall?.name === 'call_mcp_tool') {
+        try {
+          const { readOnlyMcpTools } = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.connector, model: opt.model });
+          permissions = { ...opt, readOnlyMcpTools };
+        } catch (error) { log(`MCP policy: ${error.message}`); }
+      }
+      const auto = interactiveSandboxDecision(opt.agent, entry, permissions);
       if (auto) {
         // Авто-одобрение/отказ по --sandbox: в events только аудит (approval.auto не будит оркестратора).
         client.respond(msg.id, interactiveResult(opt.agent, entry, {}, auto));

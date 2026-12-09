@@ -117,7 +117,7 @@ node statusline.js --codex --preview    # демо папки-зонтика с 
 node scripts/agents/broker.js --agent codex --name reviewer --state /tmp/scratchpad --prompt /tmp/prompt.md --cwd /path/to/project
 ```
 
-**Интерактивный mesh.** Для вопросов и запросов разрешений используйте `broker.js answer|approve|deny --name X --state DIR --request ID`. Команды `interrupt` и `exit` работают во время хода. У Codex `--approval-policy` по умолчанию `never`. Команда `node install.js --only broker` подключает хук Claude на SessionStart, PostToolUse и Stop. Он доставляет результат, пока процесс исполнителя ещё работает. [Подключение и результаты проверок](docs/agent-mesh.md).
+**Интерактивный mesh.** Для вопросов и запросов разрешений используйте `broker.js answer|approve|deny --name X --state DIR --request ID`. Команды `interrupt` и `exit` работают во время хода. По умолчанию воркеры используют настройки разрешений своего CLI. Флаг `--mode plan` включает штатный режим планирования в Codex, Claude или Antigravity. Команда `node install.js --only broker` подключает хук Claude на SessionStart, PostToolUse и Stop. Он доставляет результат, пока процесс исполнителя ещё работает. [Подключение и результаты проверок](docs/agent-mesh.md).
 
 **Синк сессий** по умолчанию выключен, в том числе с `--yes`:
 

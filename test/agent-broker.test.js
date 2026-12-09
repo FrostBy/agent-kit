@@ -132,7 +132,9 @@ test('approval policy is opt-in and approve/deny use command, file and permissio
   assert.equal(f.requests.find(r => r.method === 'thread/start').params.approvalPolicy, 'on-request');
   assert.equal(f.requests.find(r => r.method === 'thread/start').params.approvalsReviewer, 'user');
   const defaultStart = fixture(t, 'codex'); defaultStart.run(); await settle();
-  assert.equal(defaultStart.requests.find(r => r.method === 'thread/start').params.approvalsReviewer, undefined);
+  const nativeParams = defaultStart.requests.find(r => r.method === 'thread/start').params;
+  assert(!Object.hasOwn(nativeParams, 'approvalPolicy'));
+  assert(!Object.hasOwn(nativeParams, 'approvalsReviewer'));
   const child = f.children[0].child;
   for (const kind of ['commandExecution', 'fileChange', 'permissions']) for (const type of ['approve', 'deny']) {
     const id = `${kind}-${type}`, permissions = { network: { enabled: true }, fileSystem: { write: ['/fixture'] } };
@@ -274,8 +276,8 @@ test('Codex mode preserves model/effort on every Plan turn and omits collaborati
   }
 });
 
-test('--mode rejects invalid values and non-Codex agents before spawning', t => {
-  for (const [agent, mode] of [['codex', 'auto'], ['kimi', 'plan'], ['claude', 'default']]) {
+test('--mode rejects invalid values and unsupported connectors before spawning', t => {
+  for (const [agent, mode] of [['codex', 'auto'], ['kimi', 'plan'], ['claude', 'invalid']]) {
     const f = fixture(t, agent); f.processMock.argv.push('--mode', mode);
     assert.throws(f.run, /Invalid --mode/); assert.equal(f.children.length, 0);
   }
@@ -419,6 +421,33 @@ test('kimi ACP sandbox auto-approval answers with the allow_once permission opti
   await settle();
   assert(!responses.some(r => r.id === 'net')); assert(meshEvents(f).some(e => e.type === 'approval'));
   complete({ text: 'done', status: 'completed' }); await settle();
+});
+
+test('Antigravity broker rechecks trusted MCP policy when an ACP request arrives', async t => {
+  const f = fixture(t, 'antigravity'), original = f.context.require;
+  const config = path.join(f.root, '.config', 'agent-kit', 'agents.json');
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  const writePolicy = readOnlyMcpTools => fs.writeFileSync(config, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools } } }));
+  writePolicy(['indexer/search']);
+  const responses = []; let options;
+  f.context.require = name => name === '../../src/agents/interactive-client' ? {
+    ...original(name), connectInteractive(config) {
+      options = config;
+      return { ready: Promise.resolve(), prompt: () => new Promise(() => {}),
+        respond(id, result) { responses.push({ id, result }); }, close: async () => {} };
+    }
+  } : original(name);
+  f.run(); await settle();
+  const params = { toolCall: { kind: 'execute', name: 'call_mcp_tool', rawInput: { ServerName: 'indexer', ToolName: 'search' } },
+    options: [{ kind: 'allow_once', optionId: 'allow' }, { kind: 'reject_once', optionId: 'deny' }] };
+  options.onRequest({ id: 'trusted', method: 'session/request_permission', params });
+  assert.deepEqual(responses, [{ id: 'trusted', result: { outcome: { outcome: 'selected', optionId: 'allow' } } }]);
+  assert.equal(meshEvents(f).at(-1).type, 'approval.auto');
+  writePolicy([]);
+  options.onRequest({ id: 'revoked', method: 'session/request_permission', params });
+  assert.equal(responses.length, 1);
+  assert.equal(meshEvents(f).at(-1).type, 'approval');
+  meshCommand(f, 'exit'); await settle();
 });
 
 test('broker refuses names escaping its state directory before starting a CLI', t => {
@@ -818,8 +847,9 @@ for (const agent of ['opencode', 'antigravity']) test(`${agent} uses interactive
     options = config; config.onSession('session-saved');
     return { ready: Promise.resolve(), prompt: async () => ({ text: 'ok', status: 'completed' }), close: async () => {} };
   } } : original(name);
-  f.processMock.argv.push('--model', 'model-one'); f.run(); await settle();
+  f.processMock.argv.push('--model', 'model-one', ...(agent === 'antigravity' ? ['--mode', 'plan'] : [])); f.run(); await settle();
   assert.equal(options.agent, agent); assert.equal(options.model, 'model-one'); assert.equal(f.state().connector, agent);
+  assert.equal(options.mode, agent === 'antigravity' ? 'plan' : undefined);
   assert.equal(options.env[`AGENT_BROKER_${agent.toUpperCase()}`], executable);
   const saved = f.state(); saved.status = 'done'; saved.pid = 999999999; fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify(saved));
   const resumed = fixture(t, agent); resumed.context.require = f.context.require;
@@ -830,6 +860,7 @@ for (const agent of ['opencode', 'antigravity']) test(`${agent} uses interactive
   }
   resumed.run(); await settle();
   assert.equal(options.sessionId, 'session-saved'); assert.equal(options.cwd, f.root); assert.equal(options.model, 'model-one');
+  assert.equal(options.mode, agent === 'antigravity' ? 'plan' : undefined);
   assert.equal(f.state().launch.model, 'model-one');
 });
 

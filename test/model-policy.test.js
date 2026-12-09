@@ -76,3 +76,28 @@ test('Antigravity is explicitly selectable and inherits model restrictions witho
   assert.equal(resolve({ env, cwd }).connector, 'codex');
   assert.throws(() => resolve({ env, cwd, connector: 'antigravity' }), /disabled/);
 });
+
+test('Antigravity project policies can only narrow exact trusted MCP pairs', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-mcp-policy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { HOME: root }, umbrella = path.join(root, 'umbrella'), cwd = path.join(umbrella, 'repo');
+  fs.mkdirSync(cwd, { recursive: true });
+  const global = path.join(root, '.config', 'agent-kit', 'agents.json');
+  const project = dir => path.join(dir, '.agent-kit', 'agents.json');
+  const write = (file, readOnlyMcpTools) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools } } }));
+  };
+  const trusted = () => resolve({ env, cwd, connector: 'antigravity' }).readOnlyMcpTools;
+  assert.deepEqual(trusted(), []);
+  write(project(cwd), ['indexer/search']);
+  assert.deepEqual(trusted(), []);
+  write(global, ['indexer/search', 'indexer/lookup', 'docs/lookup']);
+  write(project(umbrella), ['indexer/search', 'indexer/lookup', 'not-trusted/search']);
+  write(project(cwd), ['indexer/search', 'docs/lookup', 'not-trusted/search']);
+  assert.deepEqual(trusted(), ['indexer/search']);
+  write(project(cwd), []);
+  assert.deepEqual(trusted(), []);
+  write(global, ['indexer/*']);
+  assert.throws(trusted, /expected exact server\/tool pairs/);
+});

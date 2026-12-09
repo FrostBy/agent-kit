@@ -10,12 +10,16 @@ function read(file, project = false) {
   if (!object(value) || Object.keys(value).some(k => !['priority', 'connectors'].includes(k))) throw Error(`Invalid agent policy ${file}`);
   if (value.priority !== undefined && (!Array.isArray(value.priority) || value.priority.some(x => !names.includes(x)) || new Set(value.priority).size !== value.priority.length)) throw Error(`Invalid priority in ${file}`);
   if (value.connectors !== undefined && !object(value.connectors)) throw Error(`Invalid connectors in ${file}`);
-  const keys = ['enabled', 'models', 'executable'];
+  const keys = ['enabled', 'models', 'executable', 'readOnlyMcpTools'];
   for (const [name, config] of Object.entries(value.connectors || {})) {
     if (!names.includes(name) || !object(config) || Object.keys(config).some(k => !keys.includes(k))
       || (config.enabled !== undefined && typeof config.enabled !== 'boolean')
       || (!project && config.executable !== undefined && (typeof config.executable !== 'string' || !config.executable.trim()))
       || (config.models !== undefined && (!Array.isArray(config.models) || config.models.some(x => typeof x !== 'string' || !x.trim())))) throw Error(`Invalid connector ${name} in ${file}`);
+    if (config.readOnlyMcpTools !== undefined && (name !== 'antigravity' || !Array.isArray(config.readOnlyMcpTools)
+      || config.readOnlyMcpTools.some(tool => typeof tool !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(tool)))) {
+      throw Error(`Invalid readOnlyMcpTools for ${name} in ${file}; expected exact server/tool pairs`);
+    }
   }
   return value;
 }
@@ -31,7 +35,8 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
   const effective = {};
   for (const name of names) {
     const config = global.connectors?.[name] || {};
-    effective[name] = { enabled: name === 'opencode' ? config.enabled === true : config.enabled !== false, models: config.models };
+    effective[name] = { enabled: name === 'opencode' ? config.enabled === true : config.enabled !== false, models: config.models,
+      readOnlyMcpTools: config.readOnlyMcpTools || [] };
   }
   let priority = global.priority ?? ['codex', 'kimi', 'opencode'];
   for (const file of projects.reverse()) {
@@ -41,6 +46,7 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
       const config = project.connectors?.[name] || {}, current = effective[name];
       if (config.enabled === false) current.enabled = false;
       if (config.models) current.models = current.models ? current.models.filter(model => config.models.includes(model)) : config.models;
+      if (config.readOnlyMcpTools) current.readOnlyMcpTools = current.readOnlyMcpTools.filter(tool => config.readOnlyMcpTools.includes(tool));
     }
   }
   connector ??= priority.find(name => effective[name].enabled);
@@ -49,6 +55,6 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
   if (!config.enabled) throw Error(`Connector ${connector} is disabled`);
   if (connector === 'opencode' && (!global.connectors?.opencode?.models?.length || !model)) throw Error('OpenCode requires a global model allowlist and explicit model');
   if (config.models && (!model || !config.models.includes(model))) throw Error(`Model is not allowed for ${connector}: ${model}`);
-  return { connector, agent: connector, executable: global.connectors?.[connector]?.executable };
+  return { connector, agent: connector, executable: global.connectors?.[connector]?.executable, readOnlyMcpTools: config.readOnlyMcpTools };
 }
 module.exports = { resolve, connectorNames: names };
