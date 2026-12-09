@@ -58,9 +58,21 @@ function cursor(dir) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, '.mesh-events.cursor.json'), 'utf8')); }
   catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
 }
+const WIN_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const sleepMs = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function renameSyncRetry(from, to, maxMs = 500) {
+  const deadline = Date.now() + maxMs;
+  for (;;) {
+    try { fs.renameSync(from, to); return; }
+    catch (error) {
+      if (process.platform !== 'win32' || !WIN_RETRY_CODES.has(error.code) || Date.now() >= deadline) throw error;
+      sleepMs(10);
+    }
+  }
+}
 function saveCursor(dir, value) {
   const file = path.join(dir, '.mesh-events.cursor.json'), tmp = `${file}.${randomUUID()}.tmp`;
-  try { fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 }); fs.renameSync(tmp, file); }
+  try { fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 }); renameSyncRetry(tmp, file); }
   finally { fs.rmSync(tmp, { force: true }); }
 }
 function updateCursor(dir, update) {
@@ -70,7 +82,7 @@ function updateCursor(dir, update) {
     try { release = lock(dir, '.mesh-cursor.lock'); break; }
     catch (error) {
       if (error.code !== 'EVENTS_LOCKED' || Date.now() >= deadline) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      sleepMs(5);
     }
   }
   try { const seen = cursor(dir); update(seen); saveCursor(dir, seen); }
