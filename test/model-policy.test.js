@@ -77,29 +77,31 @@ test('Antigravity is explicitly selectable and inherits model restrictions witho
   assert.throws(() => resolve({ env, cwd, connector: 'antigravity' }), /disabled/);
 });
 
-test('Antigravity project policies can only narrow exact trusted MCP pairs', t => {
+test('Antigravity project policies can only narrow trusted MCP, shell and readOnlyShell settings', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-mcp-policy-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = { HOME: root }, umbrella = path.join(root, 'umbrella'), cwd = path.join(umbrella, 'repo');
   fs.mkdirSync(cwd, { recursive: true });
   const global = path.join(root, '.config', 'agent-kit', 'agents.json');
   const project = dir => path.join(dir, '.agent-kit', 'agents.json');
-  const write = (file, readOnlyMcpTools, allowAllMcpTools, shellCommands) => {
+  const write = (file, readOnlyMcpTools, allowAllMcpTools, shellCommands, readOnlyShell) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools, allowAllMcpTools, shellCommands } } }));
+    fs.writeFileSync(file, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools, allowAllMcpTools, shellCommands, readOnlyShell } } }));
   };
   const trusted = () => resolve({ env, cwd, connector: 'antigravity' }).readOnlyMcpTools;
   assert.deepEqual(trusted(), []);
   write(project(cwd), ['indexer/search']);
   assert.deepEqual(trusted(), []);
-  write(global, ['indexer/search', 'indexer/lookup', 'docs/lookup']);
-  write(project(umbrella), ['indexer/search', 'indexer/lookup', 'not-trusted/search']);
-  write(project(cwd), ['indexer/search', 'docs/lookup', 'not-trusted/search']);
-  assert.deepEqual(trusted(), ['indexer/search']);
+  write(global, ['indexer/search', 'indexer/lookup', 'docs/*']);
+  write(project(umbrella), ['indexer/search', 'indexer/lookup', 'docs/lookup', 'not-trusted/*']);
+  write(project(cwd), ['indexer/*', 'docs/lookup', 'not-trusted/search']);
+  assert.deepEqual(trusted(), ['indexer/search', 'indexer/lookup', 'docs/lookup']);
+  write(project(cwd), ['indexer/search', 'docs/lookup']);
+  assert.deepEqual(trusted(), ['indexer/search', 'docs/lookup']);
   write(project(cwd), []);
   assert.deepEqual(trusted(), []);
-  write(global, ['indexer/*']);
-  assert.throws(trusted, /expected exact server\/tool pairs/);
+  write(global, ['*/*']);
+  assert.throws(trusted, /expected server\/tool or server\/\* entries/);
 
   const allowAll = () => resolve({ env, cwd, connector: 'antigravity' }).allowAllMcpTools;
   write(global, undefined, true);
@@ -111,9 +113,26 @@ test('Antigravity project policies can only narrow exact trusted MCP pairs', t =
   assert.equal(allowAll(), true);
   write(global, undefined, undefined);
   assert.equal(allowAll(), false);
+
   const shellCommands = () => resolve({ env, cwd, connector: 'antigravity' }).shellCommands;
   write(global, undefined, undefined, { allow: ['git status', 'git diff'], deny: ['nsenter'] });
   write(project(umbrella), undefined, undefined, { allow: ['git status'], deny: ['git push'] });
   write(project(cwd), undefined, undefined, { allow: ['git status', 'git diff'] });
   assert.deepEqual(shellCommands(), { allow: ['git status'], deny: ['nsenter', 'git push'] });
+
+  const readOnlyShell = () => resolve({ env, cwd, connector: 'antigravity' }).readOnlyShell;
+  write(global, undefined, undefined, undefined, undefined);
+  write(project(umbrella), undefined, undefined, undefined, undefined);
+  write(project(cwd), undefined, undefined, undefined, undefined);
+  assert.equal(readOnlyShell(), 'off');
+  write(project(cwd), undefined, undefined, undefined, 'safe');
+  assert.equal(readOnlyShell(), 'off');
+  write(global, undefined, undefined, undefined, 'non-network');
+  write(project(umbrella), undefined, undefined, undefined, 'safe');
+  write(project(cwd), undefined, undefined, undefined, 'non-network');
+  assert.equal(readOnlyShell(), 'safe');
+  write(project(cwd), undefined, undefined, undefined, 'off');
+  assert.equal(readOnlyShell(), 'off');
+  write(global, undefined, undefined, undefined, 'invalid');
+  assert.throws(readOnlyShell, /expected off, safe or non-network/);
 });

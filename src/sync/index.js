@@ -362,7 +362,8 @@ async function createMirror(pair, kind, config, events, options) {
     const seedPresent = async () => {
       const brain = path.join(config.antigravityHome, 'brain');
       const realBrain = await canonical(brain);
-      const expected = antigravity.seedMessages(endpoint.seedContext);
+      const expected = antigravity.seedMessages(endpoint.seedContext).map(antigravity.normalizeSeed);
+      const legacy = antigravity.normalizeSeed(`${antigravity.seedMark}\n${endpoint.seedContext}`);
       let found = false;
       for (const file of antigravity.transcriptPaths(config.antigravityHome, endpoint.id)) {
         const transcript = await canonical(file);
@@ -371,8 +372,8 @@ async function createMirror(pair, kind, config, events, options) {
           let index = 0;
           for await (const row of rows(transcript)) if (antigravity.acknowledgements([row]).has('seed')) {
             found = true;
-            const message = antigravity.seedMessage(row.content);
-            if (message === `${antigravity.seedMark}\n${endpoint.seedContext}`
+            const message = antigravity.normalizeSeed(antigravity.seedMessage(row.content));
+            if (message === legacy
               || (message === expected[index] && ++index === expected.length)) {
               endpoint.seedThrough = row.step_index;
               return true;
@@ -799,7 +800,7 @@ async function hook(kind, input, config, options = {}) {
         } catch (error) { await fs.appendFile(await confined(path.join(config.stateDir, 'sync.log')), `Mirror rename deferred: ${error.message}\n`, { mode: 0o600 }); }
       }
       let output = null;
-      if (input.hook_event_name !== 'Stop') {
+      if (input.hook_event_name !== 'Stop' && !(pair[kind].mirror && !pair[kind].seeded)) {
         const text = await incomingText(pair, kind, peers(kind), journal, budget);
         if (text) output = isAgy ? { injectSteps: [{ userMessage: text }] }
           : { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: text } };

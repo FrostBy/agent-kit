@@ -19,6 +19,13 @@ function seedMessage(content) {
   return wrapped?.[1] ?? content;
 }
 
+function normalizeSeed(text) {
+  return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\p{Private_Use}/gu, '');
+}
+
 function fromHook(input) {
   if (!idPattern.test(input?.conversationId || '') || input.rootConversationId !== input.conversationId
     || !path.isAbsolute(input.cwd || '') || !path.isAbsolute(input.transcriptPath || '')) return null;
@@ -123,4 +130,4 @@ function acknowledgements(records) {
   return marks;
 }
 
-module.exports = { idPattern, seedMark, seedMessages, seedMessage, fromHook, transcriptPaths, hooksFile, syncHookName, syncHandler, registered, createMirror, messages, acknowledgements };
+module.exports = { idPattern, seedMark, seedMessages, seedMessage, normalizeSeed, fromHook, transcriptPaths, hooksFile, syncHookName, syncHandler, registered, createMirror, messages, acknowledgements };

@@ -12,10 +12,11 @@ function antigravityExecutable(env) {
 }
 
 // Both CLIs keep stdin open between turns. Only protocol ACKs have a deadline.
-function connectInteractive({ agent, env = process.env, cwd, sessionId, model, mode, spawn = defaultSpawn,
+function connectInteractive({ agent, env = process.env, cwd, sessionId, model, mode, sandbox, network, spawn = defaultSpawn,
   onRequest, onUpdate = () => {}, onSession = () => {}, onDisconnect = () => {}, log = () => {}, timeout = 30000 }) {
   const kimi = agent === 'kimi', antigravity = agent === 'antigravity', acp = kimi || agent === 'opencode' || antigravity;
-  const args = acp ? [...(kimi && model ? ['-m', model] : []), 'acp']
+  const antigravitySandbox = antigravity && ['read-only', 'workspace-write'].includes(sandbox) && !network;
+  const args = acp ? [...(kimi && model ? ['-m', model] : []), 'acp', ...(antigravitySandbox ? ['--sandbox'] : [])]
     : ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--permission-prompt-tool', 'stdio', ...(mode ? ['--permission-mode', mode] : []),
       ...(sessionId ? ['--resume', sessionId] : []), ...(model ? ['--model', model] : [])];
@@ -203,10 +204,94 @@ const NETWORK_TOOLS = new Set(['WebFetch', 'WebSearch']);
 const NETWORK_COMMAND = /\b(?:curl|wget|scp|ssh|ftp|nc)\b/i;
 const ANTIGRAVITY_NETWORK_COMMAND = /\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b|\bgit(?:\.exe)?\s+(?:fetch|pull|push|clone|ls-remote)\b/i;
 const ANTIGRAVITY_WRITE_KINDS = new Set(['edit', 'delete', 'move']);
+const SHELL_META = /[\r\n;&|<>$`%!]/;
+const GIT_GLOBAL_NO_ARG = new Set(['--no-pager', '--no-optional-locks', '--literal-pathspecs', '--noglob-pathspecs']);
+const GIT_READ_SUBCOMMANDS = new Set([
+  'status', 'diff', 'log', 'show', 'blame', 'ls-files', 'ls-tree', 'rev-parse',
+  'describe', 'shortlog', 'merge-base', 'cat-file', 'show-ref', 'for-each-ref', 'name-rev', 'grep',
+]);
+const GIT_UNSAFE_FLAGS = new Set(['-o', '--output', '--ext-diff', '--textconv', '--exec', '--open-files-in-pager', '-c']);
+const GIT_BRANCH_VALUE_FLAGS = new Set(['--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format', '--color', '--column', '--abbrev']);
+const GIT_BRANCH_READ_FLAGS = new Set(['-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '-l', '--list', '--show-current', '--no-abbrev', '--no-color', '--no-column', '--no-merged', '--merged', '--contains', '--no-contains', '--points-at', '--sort', '--format', '--color', '--column', '--abbrev', '-i', '--ignore-case']);
+const SAFE_READ_COMMANDS = new Set([
+  'ls', 'dir', 'tree', 'grep', 'egrep', 'fgrep', 'cat', 'head', 'tail', 'wc',
+  'stat', 'file', 'which', 'where', 'pwd', 'realpath', 'readlink', 'diff', 'cmp', 'jq',
+  'get-childitem', 'gci', 'get-content', 'gc', 'select-string', 'sls', 'get-item', 'gi',
+  'get-location', 'gl', 'test-path', 'resolve-path', 'get-filehash', 'measure-object',
+]);
+
+function tokenizeShell(command) {
+  const tokens = [];
+  let current = '', quote = null, active = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === '\\' && quote === '"' && (command[i + 1] === '"' || command[i + 1] === '\\')) current += command[++i];
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; active = true; }
+    else if (ch === ' ' || ch === '\t') {
+      if (active) { tokens.push(current); current = ''; active = false; }
+    } else { current += ch; active = true; }
+  }
+  if (quote) return null;
+  if (active) tokens.push(current);
+  return tokens.length ? tokens : null;
+}
+
+function isSafeGitArgs(args) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) {
+    const flag = args[i];
+    if (flag === '-C') {
+      if (i + 1 >= args.length || !args[i + 1]) return false;
+      i += 2;
+    } else if (GIT_GLOBAL_NO_ARG.has(flag)) i++;
+    else return false;
+  }
+  if (i >= args.length) return false;
+  const sub = args[i].toLowerCase(), rest = args.slice(i + 1);
+  if (rest.some(arg => GIT_UNSAFE_FLAGS.has(arg) || arg.startsWith('--output=') || arg.startsWith('--exec=') || arg.startsWith('--open-files-in-pager='))) return false;
+  if (GIT_READ_SUBCOMMANDS.has(sub)) return true;
+  if (sub === 'stash') return rest.length > 0 && (rest[0] === 'list' || rest[0] === 'show');
+  if (sub === 'remote') return rest.length === 0 || (rest.length === 1 && (rest[0] === '-v' || rest[0] === '--verbose'));
+  if (sub === 'tag') {
+    if (rest.length === 0) return true;
+    return rest.every(arg => arg === '-l' || arg === '--list' || arg === '-n' || /^-(?:n\d+|l)$/.test(arg) || arg.startsWith('--sort=') || arg.startsWith('--format=') || (!arg.startsWith('-') && rest.some(f => f === '-l' || f === '--list')));
+  }
+  if (sub === 'branch') {
+    const listMode = rest.includes('-l') || rest.includes('--list');
+    for (let j = 0; j < rest.length; j++) {
+      const arg = rest[j];
+      if (!arg.startsWith('-')) { if (!listMode) return false; continue; }
+      const [flag] = arg.split('=');
+      if (!GIT_BRANCH_READ_FLAGS.has(flag)) return false;
+      if (!arg.includes('=') && GIT_BRANCH_VALUE_FLAGS.has(flag) && j + 1 < rest.length && !rest[j + 1].startsWith('-')) j++;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isSafeReadOnlyCommand(command) {
+  if (typeof command !== 'string' || SHELL_META.test(command)) return false;
+  const tokens = tokenizeShell(command);
+  if (!tokens || /[\\/]/.test(tokens[0])) return false;
+  const bin = tokens[0].toLowerCase().replace(/\.exe$/, '');
+  const rest = tokens.slice(1);
+  if (bin === 'git') return isSafeGitArgs(rest);
+  if (bin === 'rg') return !rest.some(arg => arg === '--pre' || arg.startsWith('--pre=') || arg === '--pre-glob' || arg.startsWith('--pre-glob='));
+  return SAFE_READ_COMMANDS.has(bin);
+}
+
 const canApprove = options => {
   const option = Array.isArray(options) && options.find(option => option?.kind === 'allow_once');
   return typeof option?.optionId === 'string' && option.optionId;
 };
+
+const mcpAllowed = (list, server, tool) => list.includes(`${server}/${tool}`) || list.includes(`${server}/*`);
 
 function antigravityMcpDecision({ toolCall, options }, sandbox, readOnlyMcpTools, allowAll) {
   if (sandbox === 'read-only' && ANTIGRAVITY_WRITE_KINDS.has(toolCall.kind)) return 'deny';
@@ -214,7 +299,7 @@ function antigravityMcpDecision({ toolCall, options }, sandbox, readOnlyMcpTools
   if (toolCall.name === 'call_mcp_tool') {
     const { ServerName: server, ToolName: tool } = toolCall.rawInput || {};
     if (typeof server !== 'string' || !server || typeof tool !== 'string' || !tool
-      || (!allowAll && !readOnlyMcpTools.includes(`${server}/${tool}`))) return null;
+      || (!allowAll && !mcpAllowed(readOnlyMcpTools, server, tool))) return null;
     const args = toolCall.args;
     if ((args?.ServerName !== undefined && args.ServerName !== server) || (args?.ToolName !== undefined && args.ToolName !== tool)) return null;
   } else if (!allowAll) return null;
@@ -222,7 +307,7 @@ function antigravityMcpDecision({ toolCall, options }, sandbox, readOnlyMcpTools
 }
 
 function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode,
-  readOnlyMcpTools = [], allowAllMcpTools = false, shellCommands = {} } = {}) {
+  readOnlyMcpTools = [], allowAllMcpTools = false, readOnlyShell = 'off', shellCommands = {} } = {}) {
   if (!entry || entry.type !== 'approval' || !cwd) return null;
   const p = entry.params || {};
   const name = p.toolCall?.name;
@@ -235,7 +320,13 @@ function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode,
       && patterns?.some(pattern => new RegExp(`^(?:${pattern})$`).test(value));
     if (matches(shellCommands.deny, command) || matches(shellCommands.deny, supplied)) return 'deny';
     if (supplied !== undefined && supplied !== command) return null;
-    if (matches(shellCommands.allow, command) && !/[\r\n;&|<>$`%!]/.test(command) && canApprove(p.options)) return 'approve';
+    if (typeof command === 'string' && canApprove(p.options)) {
+      if (matches(shellCommands.allow, command) && !SHELL_META.test(command)) return 'approve';
+      if (sandbox === 'read-only') {
+        if (readOnlyShell === 'safe' && isSafeReadOnlyCommand(command)) return 'approve';
+        if (readOnlyShell === 'non-network' && !NETWORK_COMMAND.test(command) && !ANTIGRAVITY_NETWORK_COMMAND.test(command)) return 'approve';
+      }
+    }
   }
   if (!['read-only', 'workspace-write'].includes(sandbox)) return null;
   const inside = file => {
@@ -281,4 +372,4 @@ function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode,
   if (net) return network ? 'approve' : null;
   return 'approve';
 }
-module.exports = { connectInteractive, antigravityExecutable, interactiveRequest, interactiveResult, interactiveSandboxDecision };
+module.exports = { connectInteractive, antigravityExecutable, interactiveRequest, interactiveResult, interactiveSandboxDecision, isSafeReadOnlyCommand };

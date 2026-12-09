@@ -14,18 +14,27 @@ Selection follows priority without detecting subscriptions or automatically fall
 
 Antigravity is available as `--agent antigravity` and uses the native `agy acp` executable. Add `antigravity` to `priority` to select it automatically, or select it explicitly while retaining the default priority. Its optional `models` allowlist follows the same global → umbrella → repository restrictions. Model IDs come from your Antigravity installation and policy; the broker contains no fixed Antigravity model catalog. Set `connectors.antigravity.executable` globally or `AGENT_BROKER_ANTIGRAVITY` in the environment to override the executable. On Windows, the default lookup also finds `%LOCALAPPDATA%/agy/bin/agy.exe`.
 
-### Trusted MCP reads in Antigravity ACP
+### Trusted MCP reads and shell approvals in Antigravity ACP
 
-Use `connectors.antigravity.readOnlyMcpTools` to let the broker answer an ACP permission prompt for a tool you trust to read without writing or accessing the network. Entries are exact `server/tool` pairs. Grant trust in the global policy. Project policies can narrow the list, including to an empty list. The default list is empty.
+Use `connectors.antigravity.readOnlyMcpTools` to let the broker answer an ACP permission prompt for MCP tools you trust to read without writing or accessing the network. Entries are exact `server/tool` pairs or `server/*` wildcards for read-only MCP servers. Grant trust in the global policy. Project policies can only narrow the list, including narrowing `server/*` to specific tools or an empty list. The default list is empty.
 
 ```json
-{"connectors":{"antigravity":{"readOnlyMcpTools":["indexer/search"]}}}
+{"connectors":{"antigravity":{"readOnlyMcpTools":["context7/*","indexer/search"],"readOnlyShell":"safe"}}}
 ```
 
-Set `connectors.antigravity.allowAllMcpTools` to `true` in the global policy to approve every MCP tool in ordinary broker runs. This grants access to tools that can change files and remote data. A project can turn it off or restrict approvals to its `readOnlyMcpTools` subset. Explicit `--sandbox read-only` and `--mode plan` use the exact list.
+Set `connectors.antigravity.allowAllMcpTools` to `true` in the global policy to approve every MCP tool in ordinary broker runs. This grants access to tools that can change files and remote data. A project can turn it off or restrict approvals to its `readOnlyMcpTools` subset. Explicit `--sandbox read-only` and `--mode plan` use `readOnlyMcpTools`.
 
 The broker rechecks the policy for MCP permission requests and selects the client's `allow_once` option on a match. For Antigravity sessions outside the broker, use the CLI's own `permissions.allow`. The wildcard rule is `mcp(*)`.
 
-Use `connectors.antigravity.shellCommands.allow` and `.deny` to configure the broker's decisions for specific shell commands, including workers launched with `--sandbox read-only`. Regular expressions match the entire command. Deny takes precedence. The broker only grants one-time approval for a standalone command. A project can narrow the allow list and add deny rules.
+When launched with `--sandbox read-only` or `--sandbox workspace-write` (without `--network`), the broker passes `--sandbox` to `agy acp` so Antigravity enforces its native terminal sandbox.
+
+For Antigravity workers launched with `--sandbox read-only`, set `connectors.antigravity.readOnlyShell` in the global policy:
+- `"off"` (default): standalone shell commands go to the orchestrator unless matched by `shellCommands.allow`.
+- `"safe"`: auto-approves standalone read-only inspection commands (`ls`, `dir`, `tree`, `rg` without `--pre`, `grep`, `cat`, `head`, `tail`, `wc`, `stat`, `file`, `jq`, PowerShell `Get-ChildItem`/`Get-Content`/`Select-String`, and read-only `git` subcommands including `git -C <path>`) with no shell chaining, redirections or variable expansion.
+- `"non-network"`: auto-approves any non-network shell command in `read-only` (including pipelines and test runners), while native file-write tools (`write_file`, `edit_file`, `delete_file`) remain denied and `shellCommands.deny` still takes precedence.
+
+Project policies can only narrow `readOnlyShell` (`non-network` → `safe` → `off`).
+
+Use `connectors.antigravity.shellCommands.allow` and `.deny` to configure additional regex decisions for specific shell commands. Regular expressions match the entire command. Deny always takes precedence. A project can narrow the allow list and add deny rules.
 
 The global connector can set `executable` to a native binary path, useful for npm-installed CLIs on Windows. Project policies cannot change executables. An explicit `AGENT_BROKER_OPENCODE` environment override takes precedence. OpenCode uses the V2 ACP protocol; no Console provider or API key is added to Codex.

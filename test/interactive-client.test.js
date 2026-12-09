@@ -89,6 +89,8 @@ test('Antigravity auto-approval requires a trusted structured MCP call and a one
     { cwd: path.resolve('project'), sandbox, mode, readOnlyMcpTools: allow, allowAllMcpTools });
   assert.equal(decide(), 'approve');
   assert.equal(decide(toolCall, { sandbox: 'read-only' }), 'approve');
+  assert.equal(decide(toolCall, { allow: ['indexer/*'], sandbox: 'read-only' }), 'approve');
+  assert.equal(decide({ ...toolCall, rawInput: { ...rawInput, ServerName: 'other' }, args: { ...rawInput, ServerName: 'other' } }, { allow: ['indexer/*'], sandbox: 'read-only' }), null);
   assert.equal(decide(toolCall, { allow: [], sandbox: 'workspace-write' }), null);
   assert.equal(decide({ ...toolCall, rawInput: { ...rawInput, ServerName: 'other' } }), null);
   assert.equal(decide({ ...toolCall, args: { ...rawInput, ToolName: 'edit' } }), null);
@@ -120,6 +122,81 @@ test('Antigravity can approve a configured complete read-only shell command', ()
   assert.equal(decide('git status', 'git reset'), null);
   assert.equal(decide('git status --short'), 'deny');
   assert.equal(decide('git status', 'git status --short'), 'deny');
+});
+
+test('Antigravity readOnlyShell supports safe built-in reads and non-network mode with deny precedence', () => {
+  const decide = (command, { readOnlyShell = 'safe', sandbox = 'read-only', deny = [], args = command } = {}) => interactiveSandboxDecision('antigravity', {
+    type: 'approval',
+    params: {
+      toolCall: { kind: 'execute', name: 'run_command', rawInput: { CommandLine: command }, args: { CommandLine: args } },
+      options: [{ kind: 'allow_once', optionId: 'allow' }],
+    },
+  }, { cwd: path.resolve('project'), sandbox, readOnlyShell, shellCommands: { deny } });
+
+  for (const cmd of [
+    'ls antispam',
+    'rg -n "pattern" src/antispam',
+    'rg --files src',
+    'Get-ChildItem src/antispam -Recurse',
+    'Select-String -Path src/*.js -Pattern foo',
+    'Get-Content README.md -TotalCount 20',
+    'git status --short',
+    'git -C "Z:/project/sub repo" diff --stat',
+    'git --no-pager log -n 10 --oneline',
+    'git branch --show-current',
+    'git branch -a',
+    'git branch --list "feat/*"',
+    'git tag -l "v0.*"',
+    'git stash list',
+    'git remote -v',
+  ]) {
+    assert.equal(decide(cmd), 'approve', `safe should approve: ${cmd}`);
+    assert.equal(decide(cmd, { readOnlyShell: 'off' }), null, `off should not auto-approve: ${cmd}`);
+  }
+
+  for (const cmd of [
+    'rm -rf src',
+    'git reset --hard',
+    'git checkout main',
+    'git branch new-branch',
+    'git branch -D old-branch',
+    'git tag v1.0.0',
+    'git diff --output=leak.txt',
+    'git -c core.fsmonitor=evil status',
+    'git remote show origin',
+    'rg --pre=evil pattern src',
+    'ls antispam; rm -rf src',
+    'rg foo src | head',
+    'cat a > b',
+    './ls antispam',
+    'curl https://example.invalid',
+  ]) {
+    assert.equal(decide(cmd), null, `safe must not approve: ${cmd}`);
+  }
+
+  assert.equal(decide('rg foo src | Select-Object -First 20', { readOnlyShell: 'non-network' }), 'approve');
+  assert.equal(decide('node --test test/sync.test.js', { readOnlyShell: 'non-network' }), 'approve');
+  assert.equal(decide('curl https://example.invalid', { readOnlyShell: 'non-network' }), null);
+  assert.equal(decide('git fetch origin', { readOnlyShell: 'non-network' }), null);
+  assert.equal(decide('nsenter --help', { readOnlyShell: 'non-network', deny: ['nsenter(?: .*)?'] }), 'deny');
+  assert.equal(decide('ls antispam', { readOnlyShell: 'safe', deny: ['ls .*'] }), 'deny');
+  assert.equal(decide('ls antispam', { readOnlyShell: 'safe', args: 'rm -rf .' }), null);
+});
+
+test('Antigravity connectInteractive passes --sandbox when sandboxed without network', t => {
+  const spawnArgs = (sandbox, network) => {
+    let captured;
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+    const client = connectInteractive({ agent: 'antigravity', cwd: '/project', sandbox, network, spawn(_exe, args) { captured = args; return proc; }, onRequest() {} });
+    client.ready.catch(() => {});
+    t.after(() => client.close());
+    return captured;
+  };
+  assert.deepEqual(spawnArgs('read-only', false), ['acp', '--sandbox']);
+  assert.deepEqual(spawnArgs('workspace-write', false), ['acp', '--sandbox']);
+  assert.deepEqual(spawnArgs('workspace-write', true), ['acp']);
+  assert.deepEqual(spawnArgs('danger-full-access', false), ['acp']);
+  assert.deepEqual(spawnArgs(undefined, false), ['acp']);
 });
 test('Claude keeps stdin open after result and routes can_use_tool, answers, denial and interrupt', async t => {
   const f = fixture(t, 'claude'); await f.client.ready;

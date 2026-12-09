@@ -217,6 +217,47 @@ test('Antigravity refuses a mirror transcript redirected outside its brain root'
   assert.match(await fs.readFile(path.join(config.stateDir, 'sync.log'), 'utf8'), /Antigravity seed transcript path changed/);
 });
 
+test('Antigravity confirms sanitized seed context and does not spam an unseeded mirror', async t => {
+  const f = await fixture(t), { config } = f;
+  const id = randomUUID(), file = agyTranscript(config, id);
+  const options = { ...opts, env: f.env, connectCodex: config.connectCodex, versions: config.versions };
+  const input = hookEventName => ({ ...agyInput(config.cwd, id, config.cwd, hookEventName), transcriptPath: file });
+  await fs.writeFile(f.file, jsonl([c(f.id, 'Citation \uE200cite\uE202turn1\uE201\r\nsecond line')]));
+  await hook('claude', f.input(), config, options);
+  configureAntigravity({ env: f.env, log() {} });
+  await fs.mkdir(path.join(config.antigravityHome, 'cache'), { recursive: true });
+  await fs.writeFile(path.join(config.antigravityHome, 'cache', 'last_conversations.json'), JSON.stringify({ [config.cwd]: randomUUID() }));
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  let seedStep = '';
+  const runDeferred = (_, _args, { env }, done) => {
+    const stdin = new PassThrough();
+    stdin.on('data', () => {});
+    stdin.on('end', async () => {
+      try {
+        const out = await hook('antigravity', input(), undefined, { env });
+        seedStep = out.injectSteps[0].userMessage.replace(/\r\n?/g, '\n').replace(/\p{Private_Use}/gu, '');
+        // Simulate truncated write first so mirror stays unseeded.
+        await fs.writeFile(file, jsonl([agyRecord(0, 'USER_EXPLICIT', 'USER_INPUT', 'title'),
+          agyRecord(1, 'SYSTEM_SDK', 'USER_INPUT', `<USER_REQUEST>\n${seedStep.slice(0, 40)}\n</USER_REQUEST>\n`)]));
+        done(null);
+      } catch (error) { done(error); }
+    });
+    return { stdin };
+  };
+  await hook('claude', f.input(), config, { ...options,
+    connectAntigravity: ({ onSession }) => ({ ready: Promise.resolve().then(() => onSession(id)), async close() {} }),
+    runAntigravity: runDeferred });
+  assert.equal((await f.pair()).antigravity.seeded, false);
+  // Opening the still-unseeded mirror must not repeatedly inject incoming context.
+  assert.equal(await hook('antigravity', input(), config, { ...options, runAntigravity: runDeferred }), null);
+  // Once Antigravity has the full sanitized seed step (without PUA chars / CRLF), seedPresent confirms it.
+  await fs.writeFile(file, jsonl([agyRecord(0, 'USER_EXPLICIT', 'USER_INPUT', 'title'),
+    agyRecord(1, 'SYSTEM_SDK', 'USER_INPUT', `<USER_REQUEST>\n${seedStep}\n</USER_REQUEST>\n`)]));
+  assert.equal(await hook('antigravity', input('Stop'), config, options), null);
+  assert.equal((await f.pair()).antigravity.seeded, true);
+  assert.equal(await hook('antigravity', input(), config, options), null);
+});
+
 test('starting in Antigravity creates a Claude mirror and adds Codex when its project is registered', async t => {
   const f = await fixture(t), { config } = f;
   const id = randomUUID(), file = agyTranscript(config, id);

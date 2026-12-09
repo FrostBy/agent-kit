@@ -683,6 +683,7 @@ function runInteractive() {
   };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => void done('done'));
   client = connectInteractive({ agent: opt.agent, env: process.env, cwd: opt.cwd, model: opt.model, mode: opt.mode,
+    sandbox: opt.sandbox, network: opt.network,
     sessionId: opt.resume ? state.sessionId : undefined, spawn, log,
     onSession: id => { state.sessionId = id; save(); },
     onRequest: msg => {
