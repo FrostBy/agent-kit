@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const os = require('node:os');
 const fs = require('node:fs/promises');
 const { execFile } = require('node:child_process');
 const { connectInteractive, antigravityExecutable } = require('../agents/interactive-client');
@@ -7,6 +8,16 @@ const { connectInteractive, antigravityExecutable } = require('../agents/interac
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const syncMark = /\[session-sync:v2:([a-f0-9]{64}|seed)\]/g;
 const seedMark = '[session-sync:v2:seed]';
+
+function seedMessages(text) {
+  // Antigravity truncates large steps in the transcript used to confirm persistence.
+  return (text.match(/[\s\S]{1,16384}/gu) || ['']).map(part => `${seedMark}\n${part}`);
+}
+
+function seedMessage(content) {
+  const wrapped = content.match(/^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>(?:\n|$)/);
+  return wrapped?.[1] ?? content;
+}
 
 function fromHook(input) {
   if (!idPattern.test(input?.conversationId || '') || input.rootConversationId !== input.conversationId
@@ -26,12 +37,19 @@ function transcriptPaths(home, id) {
 
 function hooksFile(home) { return path.join(path.dirname(home), 'config', 'hooks.json'); }
 
+const syncHookName = 'agent-kit-session-sync';
+function syncHandler() {
+  const slash = value => value.replaceAll('\\', '/');
+  const command = `"${slash(process.execPath)}" "${slash(path.resolve(__dirname, '../../scripts/agents/sync.js'))}" hook antigravity`;
+  return [{ type: 'command', command, timeout: 30 }];
+}
+
 async function registered(config, samePath) {
   async function read(file) {
     try { return JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, '')); }
     catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return {}; throw error; }
   }
-  const hooks = (await read(hooksFile(config.antigravityHome)))?.['agent-kit-session-sync'];
+  const hooks = (await read(hooksFile(config.antigravityHome)))?.[syncHookName];
   if (!Array.isArray(hooks?.PreInvocation) || hooks.enabled === false) return false;
   const projects = await read(path.join(config.antigravityHome, 'cache', 'last_conversations.json'));
   return Object.entries(projects || {}).some(([cwd, id]) => path.isAbsolute(cwd) && idPattern.test(id) && samePath(cwd, config.cwd));
@@ -49,27 +67,41 @@ function seed(endpoint, config, { env, deadline, runAntigravity = execFile }) {
     HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', http_proxy: '', https_proxy: '', all_proxy: '', NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' };
   return new Promise((resolve, reject) => {
     const child = runAntigravity(antigravityExecutable(env), args, { cwd: config.cwd, env: offline, timeout, windowsHide: true },
-      error => error ? reject(Error(`Antigravity bootstrap failed (${error.code || 'process error'})`)) : resolve());
+      error => error ? reject(Error(`Antigravity bootstrap failed (${error.killed ? `timeout after ${timeout} ms` : error.code ?? error.signal ?? 'process error'})`)) : resolve());
     child.stdin.on('error', () => {}); // Wait for execFile to report the process exit if the child closes stdin early.
     child.stdin.end(JSON.stringify({ event: 'user', message: { content: endpoint.seedTitle } }) + '\n');
   });
 }
 
 async function createMirror(endpoint, config, { checkpoint, env, connectAntigravity = connectInteractive, deadline, seedPresent, ...options }) {
-  if (!endpoint.id) {
-    let id;
-    const client = connectAntigravity({ agent: 'antigravity', cwd: config.cwd, env,
-      timeout: Math.max(1, Math.min(3000, deadline - Date.now())), onSession: value => { id = value; }, onRequest() {} });
-    try {
-      await client.ready;
-      if (!idPattern.test(id || '')) throw Error('Invalid Antigravity conversation ID');
-      endpoint.id = id;
-      await checkpoint();
-    } finally { await client.close(); }
+  if (endpoint.id && await seedPresent()) return;
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-kit-agy-sync-'));
+  const app = path.join(home, '.gemini', 'antigravity-cli');
+  try {
+    // Keep the native conversation store while avoiding user MCP and plugin startup during import.
+    const hooks = hooksFile(app);
+    await fs.mkdir(path.dirname(hooks), { recursive: true });
+    await fs.writeFile(hooks, JSON.stringify({ [syncHookName]: { PreInvocation: syncHandler() } }), { mode: 0o600 });
+    await fs.symlink(config.antigravityHome, app, process.platform === 'win32' ? 'junction' : 'dir');
+    env = { ...env, HOME: home, USERPROFILE: home };
+    if (!endpoint.id) {
+      let id;
+      const client = connectAntigravity({ agent: 'antigravity', cwd: config.cwd, env,
+        timeout: Math.max(1, Math.min(3000, deadline - Date.now())), onSession: value => { id = value; }, onRequest() {} });
+      try {
+        await client.ready;
+        if (!idPattern.test(id || '')) throw Error('Invalid Antigravity conversation ID');
+        endpoint.id = id;
+        await checkpoint();
+      } finally { await client.close(); }
+      if (await seedPresent()) return;
+    }
+    await seed(endpoint, config, { ...options, env, deadline });
+    if (!await seedPresent()) throw Error('Antigravity did not persist the mirror context');
+  } finally {
+    await fs.unlink(app).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await fs.rm(home, { recursive: true, force: true });
   }
-  if (await seedPresent()) return;
-  await seed(endpoint, config, { ...options, env, deadline });
-  if (!await seedPresent()) throw Error('Antigravity did not persist the mirror context');
 }
 
 function messages(row) {
@@ -91,4 +123,4 @@ function acknowledgements(records) {
   return marks;
 }
 
-module.exports = { idPattern, seedMark, fromHook, transcriptPaths, hooksFile, registered, createMirror, messages, acknowledgements };
+module.exports = { idPattern, seedMark, seedMessages, seedMessage, fromHook, transcriptPaths, hooksFile, syncHookName, syncHandler, registered, createMirror, messages, acknowledgements };

@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { hooksFile } = require('./antigravity');
+const { hooksFile, syncHookName, syncHandler } = require('./antigravity');
 const { configuration, hookConfigs } = require('./index');
 const BEGIN = '# BEGIN AGENT-KIT SESSION-SYNC';
 const END = '# END AGENT-KIT SESSION-SYNC';
@@ -98,12 +98,9 @@ function configureAntigravity({ env = process.env, remove = false, log = console
   const before = read();
   const hooks = JSON.parse(before?.replace(/^\uFEFF/, '') || '{}');
   if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) throw Error('Invalid Antigravity hooks.json');
-  const name = 'agent-kit-session-sync';
-  if (remove && !Object.hasOwn(hooks, name)) return 0;
-  const slash = value => value.replaceAll('\\', '/');
-  const command = `"${slash(process.execPath)}" "${slash(path.resolve(__dirname, '../../scripts/agents/sync.js'))}" hook antigravity`;
-  if (remove) delete hooks[name];
-  else hooks[name] = Object.fromEntries(['PreInvocation', 'Stop'].map(event => [event, [{ type: 'command', command, timeout: 30 }]]));
+  if (remove && !Object.hasOwn(hooks, syncHookName)) return 0;
+  if (remove) delete hooks[syncHookName];
+  else hooks[syncHookName] = { PreInvocation: syncHandler(), Stop: syncHandler() };
   const after = JSON.stringify(hooks, null, 2) + '\n';
   if (after === before) return 0;
   fs.mkdirSync(path.dirname(file), { recursive: true });

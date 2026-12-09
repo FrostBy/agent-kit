@@ -95,8 +95,11 @@ test('Antigravity mirrors an existing pair automatically, preserves compaction, 
   await hook('claude', f.input(), config, options);
   const initial = await f.pair();
   assert.equal(initial.antigravity, undefined);
+  await f.append(f.file, [c(f.id, 'Long context ' + '🧪'.repeat(17000))]);
   await f.append(initial.codex.file, [{ type: 'compacted', payload: { message: 'Codex compact checkpoint', replacement_history: [x('Codex key history').payload] } }]);
   configureAntigravity({ env: f.env, log() {} });
+  const userMcp = path.join(path.dirname(config.antigravityHome), 'config', 'mcp_config.json');
+  await fs.writeFile(userMcp, '{}');
   await fs.mkdir(path.join(config.antigravityHome, 'cache'), { recursive: true });
   await fs.writeFile(path.join(config.antigravityHome, 'cache', 'last_conversations.json'), JSON.stringify({ [config.cwd]: randomUUID() }));
   const physicalBrain = path.join(f.root, 'actual-antigravity-brain');
@@ -104,6 +107,7 @@ test('Antigravity mirrors an existing pair automatically, preserves compaction, 
   await fs.symlink(physicalBrain, path.join(config.antigravityHome, 'brain'), process.platform === 'win32' ? 'junction' : 'dir');
   await fs.mkdir(path.dirname(file), { recursive: true });
   let created = 0, bootstraps = 0;
+  let bootstrapHome;
   options.connectAntigravity = ({ onSession, cwd }) => ({ ready: Promise.resolve().then(() => { assert.equal(cwd, config.cwd); created++; onSession(id); }), async close() {} });
   options.runAntigravity = (_, args, { env }, done) => {
     const stdin = new PassThrough();
@@ -114,16 +118,25 @@ test('Antigravity mirrors an existing pair automatically, preserves compaction, 
         bootstraps++;
         assert.equal(args[1], id);
         assert.equal(env.GOOGLE_GEMINI_BASE_URL, 'http://127.0.0.1:0');
+        bootstrapHome = env.HOME;
+        assert.notEqual(bootstrapHome, f.env.HOME);
+        assert.equal(env.USERPROFILE, bootstrapHome);
+        const gemini = path.join(bootstrapHome, '.gemini');
+        assert.equal(await fs.realpath(path.join(gemini, 'antigravity-cli')), await fs.realpath(config.antigravityHome));
+        assert.deepEqual(await fs.readdir(path.join(gemini, 'config')), ['hooks.json']);
         assert.equal(env.SESSION_SYNC_SEED_STATE_DIR, config.stateDir);
         assert.equal(env.SESSION_SYNC_SEED_CWD, config.cwd);
         const title = JSON.parse(request).message.content;
         assert.match(title, /Original Claude context · Claude/);
         const output = await hook('antigravity', { ...input(), cwd: config.cwd }, undefined, { env });
         assert.equal(output.terminationBehavior, 'terminate');
-        const text = output.injectSteps[0].userMessage;
+        const parts = output.injectSteps.map(step => step.userMessage);
+        assert.ok(parts.length > 1);
+        const text = parts.map(part => part.replace(/^\[session-sync:v2:seed\]\n/, '')).join('');
         assert.match(text, /Original Claude context/);
         assert.match(text, /Codex compact checkpoint[\s\S]+Codex key history/);
-        await fs.writeFile(file, jsonl([agyRecord(0, 'USER_EXPLICIT', 'USER_INPUT', title), agyRecord(1, 'SYSTEM_SDK', 'USER_INPUT', text)]));
+        await fs.writeFile(file, jsonl([agyRecord(0, 'USER_EXPLICIT', 'USER_INPUT', title),
+          ...parts.map((part, index) => agyRecord(index + 1, 'SYSTEM_SDK', 'USER_INPUT', `<USER_REQUEST>\n${part}\n</USER_REQUEST>\n`))]));
         done(Object.assign(Error('simulated lost bootstrap reply'), { code: 1 }));
       } catch (error) { done(error); }
     });
@@ -131,14 +144,17 @@ test('Antigravity mirrors an existing pair automatically, preserves compaction, 
   };
   await hook('claude', f.input(), config, options);
   assert.equal((await f.pair()).antigravity.seeded, false);
+  await assert.rejects(fs.stat(bootstrapHome), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(userMcp, 'utf8'), '{}');
   await hook('claude', f.input(), config, options);
   assert.equal((await f.pair()).antigravity.seeded, true);
   assert.equal(created, 1);
   assert.equal(bootstraps, 1);
   assert.equal(await hook('antigravity', input(), undefined, options), null);
   assert.equal(await hook('antigravity', { ...input(), invocationNum: 1 }, undefined, options), null);
-  await f.append(file, [agyRecord(2, 'USER_EXPLICIT', 'USER_INPUT', '<USER_REQUEST>\nAntigravity asks something\n</USER_REQUEST>\n<ADDITIONAL_METADATA>hidden</ADDITIONAL_METADATA>'),
-    agyRecord(3, 'MODEL', 'PLANNER_RESPONSE', 'Native Antigravity reply')]);
+  const nextStep = (await f.pair()).antigravity.seedThrough + 1;
+  await f.append(file, [agyRecord(nextStep, 'USER_EXPLICIT', 'USER_INPUT', '<USER_REQUEST>\nAntigravity asks something\n</USER_REQUEST>\n<ADDITIONAL_METADATA>hidden</ADDITIONAL_METADATA>'),
+    agyRecord(nextStep + 1, 'MODEL', 'PLANNER_RESPONSE', 'Native Antigravity reply')]);
   assert.equal(await hook('antigravity', input('Stop'), undefined, { ...options, env: { ...f.env, SESSION_SYNC_BROKER: '1' } }), null);
   assert.ok(!(await f.archive()).some(row => row.text === 'Native Antigravity reply'));
   await hook('antigravity', input('Stop'), undefined, options);

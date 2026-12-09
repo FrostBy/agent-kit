@@ -18,7 +18,7 @@ Enable the hook with `node scripts/agents/sync.js install --antigravity` and rem
 
 Session sync activates as soon as two enabled CLIs have been used in the same workspace. The third CLI gets a mirror when it joins, and the previous session IDs are retained. For a session started from an umbrella use that same workspace in all CLIs. Antigravity uses the existing Codex-to-Claude profile mapping, or `CLAUDE_CONFIG_DIR` when set.
 
-An Antigravity mirror is reserved via ACP. A local `PreInvocation` hook saves its title and initial text context and terminates before inference. The bootstrap process uses a loopback-only model endpoint. Later turns deliver context through the same hook and capture completed Antigravity prompts and replies on `Stop`. The sync keeps byte offsets and acknowledges injections from transcript markers. ACP workers, ordinary print sessions and child agents are excluded.
+An Antigravity mirror is reserved via ACP. A local `PreInvocation` hook saves its title and initial text context in bounded steps and terminates before inference. Bootstrap uses a loopback-only model endpoint and an isolated user configuration that shares the native conversation store and omits global MCP and plugins. Later turns deliver context through the same hook and capture completed Antigravity prompts and replies on `Stop`. The sync keeps byte offsets and acknowledges injections from transcript markers. ACP workers, ordinary print sessions and child agents are excluded.
 
 ## Context budget and delivery
 

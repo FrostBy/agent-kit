@@ -362,17 +362,25 @@ async function createMirror(pair, kind, config, events, options) {
     const seedPresent = async () => {
       const brain = path.join(config.antigravityHome, 'brain');
       const realBrain = await canonical(brain);
+      const expected = antigravity.seedMessages(endpoint.seedContext);
+      let found = false;
       for (const file of antigravity.transcriptPaths(config.antigravityHome, endpoint.id)) {
         const transcript = await canonical(file);
         if (!same(transcript, path.join(realBrain, path.relative(brain, file)))) throw Error('Antigravity seed transcript path changed');
         try {
+          let index = 0;
           for await (const row of rows(transcript)) if (antigravity.acknowledgements([row]).has('seed')) {
-            if (!row.content.includes(endpoint.seedContext)) throw Error('Antigravity saved incomplete mirror context');
-            endpoint.seedThrough = row.step_index;
-            return true;
+            found = true;
+            const message = antigravity.seedMessage(row.content);
+            if (message === `${antigravity.seedMark}\n${endpoint.seedContext}`
+              || (message === expected[index] && ++index === expected.length)) {
+              endpoint.seedThrough = row.step_index;
+              return true;
+            }
           }
         } catch (error) { if (error.code !== 'ENOENT') throw error; }
       }
+      if (found) throw Error('Antigravity saved incomplete mirror context');
       return false;
     };
     await antigravity.createMirror(endpoint, config, { ...options, seedPresent });
@@ -465,7 +473,7 @@ async function seedHook(input, env) {
     const pair = await readJson(await confined(path.join(config.stateDir, `${entry.id}.json`)));
     const endpoint = pair?.antigravity;
     if (endpoint?.id === input.session_id && endpoint.mirror && !endpoint.seeded && typeof endpoint.seedContext === 'string') {
-      output.injectSteps = [{ userMessage: `${antigravity.seedMark}\n${endpoint.seedContext}` }];
+      output.injectSteps = antigravity.seedMessages(endpoint.seedContext).map(userMessage => ({ userMessage }));
     }
     return output;
   });
