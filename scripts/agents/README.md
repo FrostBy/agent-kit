@@ -22,7 +22,7 @@ Use `--mode plan` to choose the native planning mode in Codex, Claude or Antigra
 
 [Global and project model policies](../../docs/agent-models.md) select connector priority and allowed models, including umbrella directories above Git repositories. Pass `--model` whenever a model allowlist applies. Concrete model IDs and budget restrictions belong in those policies, not broker source. `--effort` overrides Codex reasoning for the worker without changing the client's global configuration.
 
-Kimi, OpenCode, Antigravity and Claude advertise `steer=false`: messages received during a turn wait for the next turn. `send` waits for completion; answers/decisions/interrupt/exit use an independent inbox route. `send/wait` ACK the completion they return; `send ... --text /exit` also ACKs its exit. Sparse cursor ACKs preserve unread questions. Brokers exit after `--idle-min 15`; `send` revives them from the saved session, without repeating the initial prompt.
+Kimi, OpenCode, Antigravity and Claude advertise `steer=false`: messages received during a turn wait for the next turn. `send` waits for completion by default. `send --notify` queues the message and leaves completion to the event receiver. Answers, decisions, interrupt and exit use an independent inbox route. `send/wait` ACK the completion they return. Brokers exit after `--idle-min 15`. Either form of `send` revives them from the saved session without repeating the initial prompt.
 
 Claude orchestrators can use `events --next` in a background tool or the opt-in [mesh hook](../../docs/agent-mesh.md). On Windows, Codex orchestrators launch detached outside the sandbox with `require_escalated`: `Start-Process node -WindowStyle Hidden -ArgumentList '<repo>/scripts/agents/broker.js','--agent','codex','--name','NAME','--state','DIR','--prompt','FILE','--cwd','PROJECT'`, inheriting `CODEX_THREAD_ID` and using the same app-server daemon and CODEX_HOME. End the orchestrator turn to allow asynchronous wake only after verifying the owner route as described below; otherwise use the documented waiter. The observer sends `turn/steer` with `expectedTurnId` while busy, or `turn/start` while idle, and never answers the owner's server requests. Only an owner absent from `thread/loaded/list` gets embedded-TUI advice. See the [AGENTS instruction snippet](../../templates/mesh-orchestrator.md).
 
@@ -50,6 +50,12 @@ node scripts/agents/broker.js wait --name worker --state DIR --timeout-min 120
 node scripts/agents/broker.js send --name worker --state DIR --text "Continue the authorized task" --timeout-min 120
 ```
 
-Choose the command that matches the task; do not run both for the same completion. `send/wait` ACK the completion they print. Preserve that event identity so it is not processed twice.
+Choose one receiver per turn. With a verified event receiver, queue a follow-up with `send --notify`:
+
+```sh
+node scripts/agents/broker.js send --notify --name worker --state DIR --text "Continue the authorized task"
+```
+
+In Claude, use this form with the active mesh hook. It returns after queuing the message and leaves the completion unacknowledged for the hook. A detached ordinary `send` can acknowledge a result while its output is still sitting in a log file. Use ordinary `send/wait` with an attached tool session to receive the report directly.
 
 Run `node scripts/agents/smoke-mesh.js --live` for opt-in real CLI tests with loopback providers and fresh isolated homes under `.native/mesh-*`. Optional `--only kimi|claude|codex|web|claude-kimi` selects a probe. No account credentials are copied. The temporary daemon is stopped after the test; artifacts and `results.json` remain for inspection. These checks cover protocols, not idle TUI rendering or real-provider behavior. Full status: [agent mesh matrix](../../docs/agent-mesh.md#матрица-оркестратор--агент).

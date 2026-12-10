@@ -4,20 +4,19 @@
 // уходят как turn/steer, после хода - новым ходом в ту же сессию. Команды в файле: /interrupt, /exit.
 // Выход: <name>.out.md - последний ответ агента, <name>.history.md - все ходы, <name>.log - события,
 // <name>.state.json - {status: starting|running|idle|reconnecting|done|error, turns, lastTurnAt, threadId|sessionId, lastTurnStatus}.
-// Подкоманды оркестратора: `send` (сообщение в inbox и ожидание конца хода) и `wait` (ожидание конца
-// текущего/следующего хода): обе печатают <name>.out.md и выходят 0, при мёртвом pid или таймауте - 1.
+// `send` и `wait` печатают <name>.out.md. `send --notify` оставляет доставку подписчику mesh.
 // Десктопный Codex и обычный `codex exec` не затрагиваются: подключение - обычный клиент демона
 // через `codex app-server proxy`, config.toml не меняется, настройки идут параметрами потока.
 'use strict';
 const { spawn } = require('node:child_process');
 const { connectProxy, sandboxError } = require('../../src/agents/codex-client');
 const { plain } = require('../../src/agents/codex-path');
-const { resolve: resolvePolicy } = require('../../src/agents/model-policy');
+const { resolve: resolvePolicy, ANTIGRAVITY_MODES } = require('../../src/agents/model-policy');
 const { syncThreads } = require('../../src/agents/sync-protection');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { eventWriter, questionResult, approvalResult, alive } = require('../../src/agents/mesh');
+const { eventWriter, questionResult, approvalResult, alive, renameSyncRetry } = require('../../src/agents/mesh');
 
 process.env.SESSION_SYNC_BROKER = '1';
 const argv = process.argv.slice(2);
@@ -51,7 +50,7 @@ for (let i = 0; i < argv.length; i++) {
   else throw new Error(`unknown arg ${k}`);
 }
 if (!opt.name || !opt.state || (!opt.prompt && !opt.resume)) {
-  console.error('usage: agent-broker --agent codex|kimi|claude|opencode|antigravity --name X --state DIR --prompt FILE [--cwd DIR] [--model M] [--effort E] [--mode default|plan (codex, claude, antigravity)] [--sandbox read-only|workspace-write] [--network] [--search] [--image PNG]... [--idle-min 15] [--kimi-print] [--claude-config-dir DIR]...');
+  console.error('usage: agent-broker --agent codex|kimi|claude|opencode|antigravity --name X --state DIR --prompt FILE [--cwd DIR] [--model M] [--effort E] [--mode default|plan (codex, claude) | default|accept-edits|auto|plan (antigravity)] [--sandbox read-only|workspace-write] [--network] [--search] [--image PNG]... [--idle-min 15] [--kimi-print] [--claude-config-dir DIR]...');
   process.exit(2);
 }
 if (!/^[\w-]+$/.test(opt.name)) throw Error('Invalid agent name');
@@ -80,8 +79,12 @@ if (opt.resume && previous) {
 const policy = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.agent, model: opt.model });
 opt.agent = policy.agent; opt.connector = policy.connector;
 if (policy.executable) process.env[`AGENT_BROKER_${opt.agent.toUpperCase()}`] ||= policy.executable;
-if (opt.mode !== undefined && (!['codex', 'claude', 'antigravity'].includes(opt.agent) || !['default', 'plan'].includes(opt.mode))) {
-  throw Error('Invalid --mode: expected default|plan for --agent codex, claude, or antigravity');
+const validModes = opt.agent === 'antigravity' ? ANTIGRAVITY_MODES : ['default', 'plan'];
+if (opt.mode !== undefined && (!['codex', 'claude', 'antigravity'].includes(opt.agent) || !validModes.includes(opt.mode))) {
+  throw Error(`Invalid --mode: expected ${validModes.join('|')} for --agent ${opt.agent}`);
+}
+if (opt.agent === 'antigravity' && opt.sandbox === 'read-only' && ['auto', 'accept-edits'].includes(opt.mode)) {
+  throw Error(`Cannot combine --sandbox read-only with --mode ${opt.mode} for antigravity`);
 }
 if (opt.agent === 'codex') opt.mode ??= 'default';
 fs.mkdirSync(inbox, { recursive: true });
@@ -97,12 +100,22 @@ state.connector = opt.connector;
 state.launch = { agent: opt.agent, connector: opt.connector, cwd: opt.cwd, model: opt.model, effort: opt.effort, mode: opt.mode, sandbox: opt.sandbox,
   approvalPolicy: opt.approvalPolicy, network: !!opt.network, search: !!opt.search, idleMin: opt.idleMin, kimiPrint: !!opt.kimiPrint, claudeConfigDirs: opt.claudeConfigDirs };
 if (opt.resume) state.turnId = null;
-const relative = path.relative(path.join(require('node:os').tmpdir(), 'claude'), path.resolve(opt.state)).split(path.sep);
-if (relative.length >= 3 && relative[0] !== '..' && relative[2] === 'scratchpad' && /^[\w-]+$/.test(relative[1])) {
-  state.owner = relative[1];
-  if (!state.ownerPid) void require('../../src/sync/process-cache').identity('claude').then(id => {
-    if (id) { state.ownerPid = Number(id.split(':')[0]); save(); }
-  });
+const claudeOwner = dir => {
+  const parts = path.resolve(dir).split(path.sep);
+  const idx = parts.findLastIndex(p => p.toLowerCase() === 'scratchpad');
+  if (idx >= 3 && /^claude(?:-\d+)?$/i.test(parts[idx - 3]) && /^[\w-]+$/.test(parts[idx - 1])) {
+    return { sessionId: parts[idx - 1], wsl: /^claude-\d+$/i.test(parts[idx - 3]) };
+  }
+  return null;
+};
+const detectedOwner = claudeOwner(opt.state);
+if (detectedOwner) {
+  state.owner = detectedOwner.sessionId;
+  if (!state.ownerPid && !detectedOwner.wsl && !process.env.AGENT_KIT_WSL_BROKER) {
+    void require('../../src/sync/process-cache').identity('claude').then(id => {
+      if (id) { state.ownerPid = Number(id.split(':')[0]); save(); }
+    });
+  }
 }
 // Windows refuses to replace a file another process is reading (hooks and waiters poll it): retry, then write in place.
 const publishStatus = opt.agent === 'antigravity' ? require('../../src/sources/antigravity').publish : null;
@@ -140,22 +153,35 @@ const emit = (...args) => {
   delivery?.deliver(event, path.dirname(base));
   return event;
 };
-const finishTurn = (text) => {
+const finishTurn = (text, { nextStatus = 'idle', nextTurnId = null } = {}) => {
+  const completedTurnId = state.turnId;
   state.turns++;
   state.lastTurnAt = new Date().toISOString();
+  state.status = nextStatus;
+  state.turnId = nextTurnId;
   fs.writeFileSync(`${base}.out.md`, text ?? '');
   fs.appendFileSync(`${base}.history.md`, `\n\n## Ход ${state.turns}\n\n${text ?? ''}\n`);
+  save();
   log(`turn ${state.turns} done`);
-  const event = emit('turn.completed', { status: state.lastTurnStatus ?? 'completed', turnNumber: state.turns }, { turnId: state.turnId, summary: text || state.lastTurnStatus || 'completed' });
+  const event = emit('turn.completed', { status: state.lastTurnStatus ?? 'completed', turnNumber: state.turns }, { turnId: completedTurnId, summary: text || state.lastTurnStatus || 'completed' });
   state.lastCompletionEvent = event.id;
+  save();
 };
 let lastActivity = Date.now();
+const claimInboxFile = (filePath, sentPath) => {
+  renameSyncRetry(filePath, sentPath);
+  try { fs.rmSync(sentPath, { force: true }); } catch {}
+};
 const takeInbox = () => {
-  const files = fs.readdirSync(inbox).filter((f) => !f.startsWith('.')).sort();
+  const entries = fs.readdirSync(inbox);
+  for (const stale of entries) if (stale.startsWith('.sent-')) {
+    try { fs.rmSync(path.join(inbox, stale), { force: true }); } catch {}
+  }
+  const files = entries.filter((f) => !f.startsWith('.')).sort();
   return files.map((f) => {
     const p = path.join(inbox, f);
     const text = fs.readFileSync(p, 'utf8');
-    fs.renameSync(p, path.join(inbox, `.sent-${Date.now()}-${f}`));
+    claimInboxFile(p, path.join(inbox, `.sent-${Date.now()}-${f}`));
     if (f.endsWith('.command.json')) {
       try {
         const command = JSON.parse(text);
@@ -430,9 +456,10 @@ function runCodex() {
           log(`message failed ${JSON.stringify(e).slice(0, 300)}`);
           emit('error', { source: 'message', ...e }, { turnId, summary: e.message || 'Message rejected' });
           state.lastTurnStatus = 'failed';
-          finishTurn(`[broker] сообщение не принято сервером: ${e.message || JSON.stringify(e).slice(0, 300)}`);
-          state.status = turnId ? 'running' : 'idle';
-          save();
+          finishTurn(`[broker] сообщение не принято сервером: ${e.message || JSON.stringify(e).slice(0, 300)}`, {
+            nextStatus: turnId ? 'running' : 'idle',
+            nextTurnId: turnId,
+          });
         }
       }
     } finally {
@@ -555,7 +582,7 @@ function runKimi() {
       const text = fs.readFileSync(path.join(inbox, file), 'utf8').trim();
       let exit = text === '/exit';
       if (file.endsWith('.command.json')) { try { exit = JSON.parse(text).type === 'exit'; } catch {} }
-      if (exit) { fs.renameSync(path.join(inbox, file), path.join(inbox, `.sent-${file}`)); done('done'); return; }
+      if (exit) { claimInboxFile(path.join(inbox, file), path.join(inbox, `.sent-${file}`)); done('done'); return; }
     }
   }, 1000);
   const turn = (text) => new Promise((resolve) => {
@@ -682,7 +709,10 @@ function runInteractive() {
     shutdownCodex = null; exit(status, code, reason);
   };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => void done('done'));
-  client = connectInteractive({ agent: opt.agent, env: process.env, cwd: opt.cwd, model: opt.model, mode: opt.mode,
+  const effectiveMode = opt.agent === 'antigravity'
+    ? (opt.mode ?? (opt.sandbox !== 'read-only' && policy.defaultMode !== 'default' ? policy.defaultMode : undefined))
+    : opt.mode;
+  client = connectInteractive({ agent: opt.agent, env: process.env, cwd: opt.cwd, model: opt.model, effort: opt.effort, mode: effectiveMode,
     sandbox: opt.sandbox, network: opt.network,
     sessionId: opt.resume ? state.sessionId : undefined, spawn, log,
     onSession: id => { state.sessionId = id; save(); },
@@ -694,12 +724,10 @@ function runInteractive() {
       const entry = interactiveRequest(opt.agent, msg);
       if (!entry) { client.respond(msg.id, undefined, { code: -32601, message: 'Unsupported agent request' }); return; }
       let permissions = opt;
-      const tool = msg.params.toolCall?.name;
-      if (opt.agent === 'antigravity' && entry.type === 'approval' && typeof tool === 'string'
-        && (tool === 'call_mcp_tool' || tool.startsWith('mcp_') || tool === 'run_command')) {
+      if (opt.agent === 'antigravity' && entry.type === 'approval') {
         try {
-          const policy = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.connector, model: opt.model });
-          permissions = { ...opt, ...policy };
+          const currentPolicy = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.connector, model: opt.model });
+          permissions = { ...opt, ...currentPolicy };
         } catch (error) { log(`Permission policy: ${error.message}`); }
       }
       const auto = interactiveSandboxDecision(opt.agent, entry, permissions);
@@ -737,9 +765,10 @@ async function runSendWait(mode, args) {
     else if (k === '--message') sub.message = v();
     else if (k === '--text') sub.text = v();
     else if (k === '--timeout-min') sub.timeoutMin = Number(v());
+    else if (k === '--notify' && mode === 'send') sub.notify = true;
     else throw new Error(`unknown arg ${k}`);
   }
-  if (!sub.name || !sub.state) { console.error(`usage: broker.js ${mode} --name X --state DIR` + (mode === 'send' ? ' (--message FILE | --text "...")' : '') + ' [--timeout-min 120]'); process.exit(2); }
+  if (!sub.name || !sub.state) { console.error(`usage: broker.js ${mode} --name X --state DIR` + (mode === 'send' ? ' (--message FILE | --text "...") [--notify]' : '') + ' [--timeout-min 120]'); process.exit(2); }
   if (!/^[\w-]+$/.test(sub.name)) throw Error('Invalid agent name');
   if (!Number.isFinite(sub.timeoutMin) || sub.timeoutMin <= 0) throw Error('Invalid --timeout-min');
   if (mode === 'send' && !sub.message && sub.text === undefined) { console.error('broker.js send: нужен --message FILE или --text "..."'); process.exit(2); }
@@ -756,9 +785,10 @@ async function runSendWait(mode, args) {
   let revived;
   let spawnError;
   const mesh = require('../../src/agents/mesh');
-  const initialEvents = new Set(mesh.readEvents(`${basePath}.events.jsonl`).map(e => e.id));
+  const initialEvents = sub.notify ? null : new Set(mesh.readEvents(`${basePath}.events.jsonl`).map(e => e.id));
   const sentText = mode === 'send' ? (sub.message ? fs.readFileSync(sub.message, 'utf8') : sub.text) : null;
   const exiting = sentText?.trim() === '/exit';
+  if (sub.notify && (exiting || sentText.trim() === '/interrupt')) throw Error('Use the exit or interrupt command for broker controls');
   if (mode === 'send' && !['/exit', '/interrupt'].includes(sentText.trim())) {
     resolvePolicy({ env: process.env, cwd: initial.launch?.cwd, connector: initial.launch?.connector || initial.connector || initial.agent, model: initial.launch?.model ?? initial.model });
   }
@@ -775,6 +805,7 @@ async function runSendWait(mode, args) {
     for (const profile of initial.launch.claudeConfigDirs || []) launch.push('--claude-config-dir', profile);
     revived = spawn(process.execPath, launch, { detached: true, windowsHide: true, stdio: 'ignore', cwd: initial.launch.cwd, env: process.env });
     revived.on('error', error => { spawnError = error; });
+    if (sub.notify) await require('node:events').once(revived, 'spawn');
     revived.unref();
   }
   if (mode === 'send') {
@@ -785,7 +816,11 @@ async function runSendWait(mode, args) {
     const tmp = path.join(inboxDir, `.tmp-${process.pid}-${Date.now()}`);
     fs.writeFileSync(tmp, text);
     // Имя по возрастанию: нулёвый timestamp + pid, чтобы не пересекаться с соседними писателями.
-    fs.renameSync(tmp, path.join(inboxDir, `${String(Date.now()).padStart(15, '0')}-${process.pid}`));
+    mesh.renameSyncRetry(tmp, path.join(inboxDir, `${String(Date.now()).padStart(15, '0')}-${process.pid}`));
+    if (sub.notify) {
+      process.stdout.write(`queued message for ${sub.name}\n`);
+      return;
+    }
   }
   const baseline = initial.turns || 0;
   const deadline = Date.now() + sub.timeoutMin * 60_000;

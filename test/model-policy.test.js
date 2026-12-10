@@ -84,9 +84,9 @@ test('Antigravity project policies can only narrow trusted MCP, shell and readOn
   fs.mkdirSync(cwd, { recursive: true });
   const global = path.join(root, '.config', 'agent-kit', 'agents.json');
   const project = dir => path.join(dir, '.agent-kit', 'agents.json');
-  const write = (file, readOnlyMcpTools, allowAllMcpTools, shellCommands, readOnlyShell) => {
+  const write = (file, readOnlyMcpTools, allowAllMcpTools, shellCommands, readOnlyShell, defaultMode) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools, allowAllMcpTools, shellCommands, readOnlyShell } } }));
+    fs.writeFileSync(file, JSON.stringify({ connectors: { antigravity: { readOnlyMcpTools, allowAllMcpTools, shellCommands, readOnlyShell, defaultMode } } }));
   };
   const trusted = () => resolve({ env, cwd, connector: 'antigravity' }).readOnlyMcpTools;
   assert.deepEqual(trusted(), []);
@@ -125,14 +125,34 @@ test('Antigravity project policies can only narrow trusted MCP, shell and readOn
   write(project(umbrella), undefined, undefined, undefined, undefined);
   write(project(cwd), undefined, undefined, undefined, undefined);
   assert.equal(readOnlyShell(), 'off');
-  write(project(cwd), undefined, undefined, undefined, 'safe');
+  write(project(cwd), undefined, undefined, undefined, 'denylist');
   assert.equal(readOnlyShell(), 'off');
-  write(global, undefined, undefined, undefined, 'non-network');
+  write(global, undefined, undefined, undefined, 'denylist');
+  write(project(umbrella), undefined, undefined, undefined, 'non-network');
+  write(project(cwd), undefined, undefined, undefined, 'denylist');
+  assert.equal(readOnlyShell(), 'non-network');
   write(project(umbrella), undefined, undefined, undefined, 'safe');
   write(project(cwd), undefined, undefined, undefined, 'non-network');
   assert.equal(readOnlyShell(), 'safe');
   write(project(cwd), undefined, undefined, undefined, 'off');
   assert.equal(readOnlyShell(), 'off');
   write(global, undefined, undefined, undefined, 'invalid');
-  assert.throws(readOnlyShell, /expected off, safe or non-network/);
+  assert.throws(readOnlyShell, /expected off, safe, non-network, denylist/);
+
+  const defaultMode = () => resolve({ env, cwd, connector: 'antigravity' }).defaultMode;
+  write(global, undefined, undefined, undefined, undefined, undefined);
+  write(project(umbrella), undefined, undefined, undefined, undefined, undefined);
+  write(project(cwd), undefined, undefined, undefined, undefined, undefined);
+  assert.equal(defaultMode(), 'default');
+  write(project(cwd), undefined, undefined, undefined, undefined, 'auto');
+  assert.equal(defaultMode(), 'default');
+  write(global, undefined, undefined, undefined, undefined, 'auto');
+  assert.equal(defaultMode(), 'auto');
+  write(project(umbrella), undefined, undefined, undefined, undefined, 'accept-edits');
+  write(project(cwd), undefined, undefined, undefined, undefined, 'auto');
+  assert.equal(defaultMode(), 'accept-edits');
+  write(project(cwd), undefined, undefined, undefined, undefined, 'plan');
+  assert.equal(defaultMode(), 'plan');
+  write(global, undefined, undefined, undefined, undefined, 'invalid');
+  assert.throws(defaultMode, /expected plan, default, accept-edits, auto/);
 });

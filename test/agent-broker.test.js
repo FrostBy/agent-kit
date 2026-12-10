@@ -277,9 +277,30 @@ test('Codex mode preserves model/effort on every Plan turn and omits collaborati
 });
 
 test('--mode rejects invalid values and unsupported connectors before spawning', t => {
-  for (const [agent, mode] of [['codex', 'auto'], ['kimi', 'plan'], ['claude', 'invalid']]) {
+  for (const [agent, mode] of [['codex', 'auto'], ['kimi', 'plan'], ['claude', 'invalid'], ['antigravity', 'invalid']]) {
     const f = fixture(t, agent); f.processMock.argv.push('--mode', mode);
     assert.throws(f.run, /Invalid --mode/); assert.equal(f.children.length, 0);
+  }
+  for (const mode of ['auto', 'accept-edits']) {
+    const f = fixture(t, 'antigravity'); f.processMock.argv.push('--sandbox', 'read-only', '--mode', mode);
+    assert.throws(f.run, /Cannot combine --sandbox read-only/); assert.equal(f.children.length, 0);
+  }
+});
+
+test('Antigravity broker applies policy defaultMode and effort except under --sandbox read-only', async t => {
+  for (const [sandbox, expectedMode] of [[undefined, 'auto'], ['workspace-write', 'auto'], ['read-only', undefined]]) {
+    const f = fixture(t, 'antigravity'), config = path.join(f.root, '.config', 'agent-kit');
+    fs.mkdirSync(config, { recursive: true });
+    fs.writeFileSync(path.join(config, 'agents.json'), JSON.stringify({ connectors: { antigravity: { defaultMode: 'auto' } } }));
+    let captured; const original = f.context.require;
+    f.context.require = name => name === '../../src/agents/interactive-client' ? { ...original(name), connectInteractive(opts) {
+      captured = opts; opts.onSession('session-mode');
+      return { ready: Promise.resolve(), prompt: async () => ({ text: 'ok', status: 'completed' }), close: async () => {} };
+    } } : original(name);
+    f.processMock.argv.push('--effort', 'high', ...(sandbox ? ['--sandbox', sandbox] : []));
+    f.run(); await settle();
+    assert.equal(captured.mode, expectedMode);
+    assert.equal(captured.effort, 'high');
   }
 });
 
@@ -963,4 +984,58 @@ test('live send checks policy before writing inbox while controls bypass it', as
   run('blocked'); await settle(); assert.match(error, /disabled/); assert.equal(spawned, 0); assert(!fs.existsSync(path.join(f.root, 'worker.inbox')));
   for (const control of ['/interrupt', '/exit']) { run(control); await settle(); const files = fs.readdirSync(path.join(f.root, 'worker.inbox')).filter(name => !name.startsWith('.')); assert(files.some(name => fs.readFileSync(path.join(f.root, 'worker.inbox', name), 'utf8') === control)); for (const name of files) fs.rmSync(path.join(f.root, 'worker.inbox', name)); }
   assert.equal(spawned, 0);
+});
+
+test('finishTurn saves idle state before emitting turn.completed and takeInbox cleans up .sent-* files', async t => {
+  const f = fixture(t, 'codex'), original = f.context.require;
+  let stateAtEmit = null;
+  f.context.require = name => {
+    const mod = original(name);
+    if (name !== '../../src/agents/mesh') return mod;
+    return {
+      ...mod,
+      eventWriter(base, worker) {
+        const write = mod.eventWriter(base, worker);
+        return (type, payload, context) => {
+          if (type === 'turn.completed') stateAtEmit = JSON.parse(fs.readFileSync(`${base}.state.json`, 'utf8'));
+          return write(type, payload, context);
+        };
+      },
+    };
+  };
+  f.run(); await settle();
+  const inboxDir = path.join(f.root, 'worker.inbox');
+  fs.writeFileSync(path.join(inboxDir, '.sent-stale-old'), 'stale');
+  f.children[0].child.send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'first reply' } } });
+  f.children[0].child.send({ method: 'turn/completed', params: { turn: { status: 'completed' } } });
+  await settle();
+  assert.equal(stateAtEmit?.status, 'idle');
+  assert.equal(stateAtEmit?.turns, 1);
+  assert.equal(stateAtEmit?.turnId, null);
+  assert(f.state().lastCompletionEvent);
+  fs.writeFileSync(path.join(inboxDir, '001-followup'), 'next');
+  f.intervals[0](); await settle();
+  assert.deepEqual(fs.readdirSync(inboxDir), []);
+});
+
+test('WSL Claude scratchpad sets state.owner without probing Windows ownerPid', async t => {
+  const f = fixture(t, 'antigravity'), original = f.context.require;
+  const wslState = path.join(f.root, 'ga-tmp', 'claude-1000', '-mnt-z-project', 'wsl-owner-session', 'scratchpad', 'mesh');
+  fs.mkdirSync(wslState, { recursive: true });
+  let identityCalled = false;
+  f.context.require = name => {
+    if (name === '../../src/sync/process-cache') return { identity: async () => { identityCalled = true; return '1234:0'; } };
+    if (name === '../../src/agents/interactive-client') return { ...original(name), connectInteractive(opts) {
+      opts.onSession('session-wsl');
+      return { ready: Promise.resolve(), prompt: async () => ({ text: 'ok', status: 'completed' }), close: async () => {} };
+    } };
+    return original(name);
+  };
+  const idx = f.processMock.argv.indexOf('--state') + 1;
+  f.processMock.argv[idx] = wslState;
+  f.run(); await settle();
+  const saved = JSON.parse(fs.readFileSync(path.join(wslState, 'worker.state.json'), 'utf8'));
+  assert.equal(saved.owner, 'wsl-owner-session');
+  assert.equal(saved.ownerPid, undefined);
+  assert.equal(identityCalled, false);
 });

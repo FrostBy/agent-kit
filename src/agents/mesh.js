@@ -303,7 +303,7 @@ async function runCommand(argv) {
   const inbox = path.join(dir, `${opt.name}.inbox`), tmp = path.join(inbox, `.tmp-${envelope.id}`);
   fs.mkdirSync(inbox, { recursive: true });
   fs.writeFileSync(tmp, JSON.stringify(envelope), { flag: 'wx', mode: 0o600 });
-  fs.renameSync(tmp, path.join(inbox, `${String(Date.now()).padStart(15, '0')}-${envelope.id}.command.json`));
+  renameSyncRetry(tmp, path.join(inbox, `${String(Date.now()).padStart(15, '0')}-${envelope.id}.command.json`));
   console.log(`queued ${envelope.id}`);
 }
-module.exports = { eventWriter, nextEvent, ack, ackDelivered, readEvents, formatEvent, questionResult, approvalResult, runCommand, hasLiveBroker, brokerStates, alive, detectDeaths };
+module.exports = { eventWriter, nextEvent, ack, ackDelivered, readEvents, formatEvent, questionResult, approvalResult, runCommand, hasLiveBroker, brokerStates, alive, detectDeaths, renameSyncRetry };

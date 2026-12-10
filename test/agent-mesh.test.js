@@ -14,8 +14,8 @@ function fixture(t) {
   return root;
 }
 const short = { timeoutMin: 0.0004, pollMs: 5 };
-function cli(root, args) {
-  return spawnSync(process.execPath, [script, ...args, '--state', root], { encoding: 'utf8', env: { ...process.env, BROKER_POLL_MS: '5' }, timeout: 5000 });
+function cli(root, args, env = process.env) {
+  return spawnSync(process.execPath, [script, ...args, '--state', root], { encoding: 'utf8', env: { ...env, BROKER_POLL_MS: '5' }, timeout: 5000 });
 }
 
 test('events wait for any agent, consume once, support idempotent ack and skip resolved requests', async t => {
@@ -72,6 +72,26 @@ test('typed inbox CLI validates input and writes atomic commands without changin
   for (const args of [['answer', '--name', 'worker', '--request', 'req'], ['approve', '--name', 'worker'], ['interrupt', '--name', '../escape'], ['events', '--next', '--timeout-min', 'NaN']]) {
     assert.equal(cli(root, args).status, 1);
   }
+});
+
+test('send --notify leaves the follow-up completion for one Claude wake', async t => {
+  const tmp = fixture(t), input = { session_id: 'owner', cwd: tmp, hook_event_name: 'Stop' };
+  const dir = scratchpad(input, tmp, {}), state = path.join(dir, 'mesh'), inbox = path.join(state, 'worker.inbox');
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, 'worker.state.json'), JSON.stringify({ agent: 'codex', status: 'idle', pid: process.pid, launch: { cwd: tmp } }));
+  const messages = [];
+  const waiting = hook(input, { tmp, env: {}, timeoutMin: 0.2, pollMs: 5, write: message => messages.push(message) });
+  const result = cli(state, ['send', '--notify', '--name', 'worker', '--text', 'Follow up', '--timeout-min', '0.001'],
+    { ...process.env, HOME: tmp, USERPROFILE: tmp });
+  const [file] = fs.readdirSync(inbox);
+  const completion = eventWriter(path.join(state, 'worker'), 'worker')('turn.completed', { turnNumber: 1 }, { summary: 'Follow-up ready' });
+  assert.equal(await waiting, 2);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'queued message for worker\n');
+  assert.equal(fs.readFileSync(path.join(inbox, file), 'utf8'), 'Follow up');
+  assert.equal(messages.length, 1);
+  assert(messages[0].includes(completion.id));
+  assert.equal(await nextEvent(dir, short), null);
 });
 
 test('answers cover every question and reject invalid question IDs/options', () => {

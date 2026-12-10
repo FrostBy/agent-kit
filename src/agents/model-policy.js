@@ -3,8 +3,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const names = ['codex', 'kimi', 'opencode', 'claude', 'antigravity'];
-const READ_ONLY_SHELL_LEVELS = { off: 0, safe: 1, 'non-network': 2 };
+const READ_ONLY_SHELL_LEVELS = { off: 0, safe: 1, 'non-network': 2, denylist: 3 };
 const READ_ONLY_SHELL_MODES = Object.keys(READ_ONLY_SHELL_LEVELS);
+const ANTIGRAVITY_MODE_LEVELS = { plan: 0, default: 1, 'accept-edits': 2, auto: 3 };
+const ANTIGRAVITY_MODES = Object.keys(ANTIGRAVITY_MODE_LEVELS);
 const MCP_TOOL_PATTERN = /^[\w.-]+\/(?:[\w.-]+|\*)$/;
 
 function mcpCoveredBy(entry, allowed) {
@@ -33,7 +35,7 @@ function read(file, project = false) {
   if (!object(value) || Object.keys(value).some(k => !['priority', 'connectors'].includes(k))) throw Error(`Invalid agent policy ${file}`);
   if (value.priority !== undefined && (!Array.isArray(value.priority) || value.priority.some(x => !names.includes(x)) || new Set(value.priority).size !== value.priority.length)) throw Error(`Invalid priority in ${file}`);
   if (value.connectors !== undefined && !object(value.connectors)) throw Error(`Invalid connectors in ${file}`);
-  const keys = ['enabled', 'models', 'executable', 'readOnlyMcpTools', 'allowAllMcpTools', 'shellCommands', 'readOnlyShell'];
+  const keys = ['enabled', 'models', 'executable', 'readOnlyMcpTools', 'allowAllMcpTools', 'shellCommands', 'readOnlyShell', 'defaultMode'];
   for (const [name, config] of Object.entries(value.connectors || {})) {
     if (!names.includes(name) || !object(config) || Object.keys(config).some(k => !keys.includes(k))
       || (config.enabled !== undefined && typeof config.enabled !== 'boolean')
@@ -45,7 +47,10 @@ function read(file, project = false) {
       throw Error(`Invalid readOnlyMcpTools for ${name} in ${file}; expected server/tool or server/* entries`);
     }
     if (config.readOnlyShell !== undefined && (name !== 'antigravity' || !READ_ONLY_SHELL_MODES.includes(config.readOnlyShell))) {
-      throw Error(`Invalid readOnlyShell for ${name} in ${file}; expected off, safe or non-network`);
+      throw Error(`Invalid readOnlyShell for ${name} in ${file}; expected ${READ_ONLY_SHELL_MODES.join(', ')}`);
+    }
+    if (config.defaultMode !== undefined && (name !== 'antigravity' || !ANTIGRAVITY_MODES.includes(config.defaultMode))) {
+      throw Error(`Invalid defaultMode for ${name} in ${file}; expected ${ANTIGRAVITY_MODES.join(', ')}`);
     }
     if (config.shellCommands !== undefined) {
       try {
@@ -79,6 +84,7 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
     effective[name] = { enabled: name === 'opencode' ? config.enabled === true : config.enabled !== false, models: config.models,
       readOnlyMcpTools: config.readOnlyMcpTools || [], allowAllMcpTools: config.allowAllMcpTools === true,
       readOnlyShell: config.readOnlyShell || 'off',
+      defaultMode: config.defaultMode || 'default',
       shellCommands: { allow: config.shellCommands?.allow || [], deny: config.shellCommands?.deny || [] } };
   }
   let priority = global.priority ?? ['codex', 'kimi', 'opencode'];
@@ -94,6 +100,9 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
       if (config.readOnlyShell !== undefined && READ_ONLY_SHELL_LEVELS[config.readOnlyShell] < READ_ONLY_SHELL_LEVELS[current.readOnlyShell]) {
         current.readOnlyShell = config.readOnlyShell;
       }
+      if (config.defaultMode !== undefined && ANTIGRAVITY_MODE_LEVELS[config.defaultMode] < ANTIGRAVITY_MODE_LEVELS[current.defaultMode]) {
+        current.defaultMode = config.defaultMode;
+      }
       if (config.shellCommands?.allow) current.shellCommands.allow = current.shellCommands.allow
         .filter(pattern => config.shellCommands.allow.includes(pattern));
       if (config.shellCommands?.deny) current.shellCommands.deny = [...new Set([...current.shellCommands.deny, ...config.shellCommands.deny])];
@@ -107,6 +116,6 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
   if (config.models && (!model || !config.models.includes(model))) throw Error(`Model is not allowed for ${connector}: ${model}`);
   return { connector, agent: connector, executable: global.connectors?.[connector]?.executable,
     readOnlyMcpTools: config.readOnlyMcpTools, allowAllMcpTools: config.allowAllMcpTools,
-    readOnlyShell: config.readOnlyShell, shellCommands: config.shellCommands };
+    readOnlyShell: config.readOnlyShell, defaultMode: config.defaultMode, shellCommands: config.shellCommands };
 }
-module.exports = { resolve, connectorNames: names, READ_ONLY_SHELL_MODES };
+module.exports = { resolve, connectorNames: names, READ_ONLY_SHELL_MODES, ANTIGRAVITY_MODES };

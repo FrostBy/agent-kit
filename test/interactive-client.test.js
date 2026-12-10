@@ -156,6 +156,7 @@ test('Antigravity readOnlyShell supports safe built-in reads and non-network mod
     'git grep -n "loginUser\\|warmUpVisitorId" apps/ libs/',
     'Get-ChildItem apps -Directory | Select-Object Name; git grep -n "foo\\|bar" apps/ | Select-String -NotMatch "baz"',
     'Get-ChildItem -Directory | Select-Object Name; git log -n 5 --oneline; git status --short',
+    'git show review:src/first.ts; echo "===NEXT==="; git show review:src/second.ts',
     'Test-Path package.json; Get-ChildItem libs/core; git show --stat abc123',
     'rg foo src | head -n 20 | sort | uniq -c',
   ]) {
@@ -181,6 +182,8 @@ test('Antigravity readOnlyShell supports safe built-in reads and non-network mod
     'Get-ChildItem dist/*.d.ts | ForEach-Object { $_.FullName }',
     'git status || git reset --hard',
     'git grep "$(whoami)" src',
+    'git show review:src/first.ts; echo "===NEXT===" > report.txt',
+    'git show review:src/first.ts; echo "%PATH%"',
     'cat a > b',
     './ls antispam',
     'curl https://example.invalid',
@@ -198,6 +201,50 @@ test('Antigravity readOnlyShell supports safe built-in reads and non-network mod
   assert.equal(decide('nsenter --help', { readOnlyShell: 'non-network', deny: ['nsenter(?: .*)?'] }), 'deny');
   assert.equal(decide('ls antispam', { readOnlyShell: 'safe', deny: ['ls .*'] }), 'deny');
   assert.equal(decide('ls antispam', { readOnlyShell: 'safe', args: 'rm -rf .' }), null);
+
+  for (const cmd of [
+    'Get-ChildItem dist/*.d.ts | ForEach-Object { $_.FullName }',
+    'Get-ChildItem -Recurse 2>$null | Select-Object Name',
+    'git show pr-163:a.ts; echo "===SEP==="; git show pr-163:b.ts',
+    'git fetch origin && git diff origin/main...HEAD',
+    'git grep -n "foo => bar" src/',
+    'gh pr view 163 --json files',
+    'gh run list --limit 5',
+    'curl -s https://example.invalid/docs',
+  ]) {
+    assert.equal(decide(cmd, { readOnlyShell: 'denylist' }), 'approve', `denylist should approve in read-only: ${cmd}`);
+    assert.equal(decide(cmd, { readOnlyShell: 'denylist', sandbox: undefined }), 'approve', `denylist should approve without sandbox: ${cmd}`);
+  }
+  for (const cmd of [
+    'rm -rf src',
+    'Get-ChildItem dist/*.d.ts | ForEach-Object { Remove-Item $_.FullName }',
+    'echo "leak" > report.txt',
+    'git push origin master',
+    'git commit -m "bad"',
+    'git reset --hard',
+    'git branch -D old-branch',
+    'git tag v1.0.0',
+    'gh pr merge 163',
+    'gh api repos/org/repo/issues -X POST -f title=hi',
+    'npm install lodash',
+    'curl -X POST https://example.invalid',
+    'curl -o out.txt https://example.invalid',
+    'sed -i "s/a/b/" file.txt',
+    'bash -c "rm -rf ."',
+    'sudo ls',
+  ]) {
+    assert.equal(decide(cmd, { readOnlyShell: 'denylist' }), null, `denylist must not approve: ${cmd}`);
+    assert.equal(decide(cmd, { readOnlyShell: 'denylist', sandbox: undefined }), null, `denylist without sandbox must not approve: ${cmd}`);
+  }
+  assert.equal(decide('nsenter --help', { readOnlyShell: 'denylist', deny: ['nsenter(?: .*)?'] }), 'deny');
+  assert.equal(interactiveSandboxDecision('antigravity', {
+    type: 'approval',
+    params: { toolCall: { kind: 'fetch', name: 'search_web' }, options: [{ kind: 'allow_once', optionId: 'allow' }] },
+  }, { cwd: path.resolve('project'), sandbox: 'read-only', readOnlyShell: 'denylist' }), 'approve');
+  assert.equal(interactiveSandboxDecision('antigravity', {
+    type: 'approval',
+    params: { toolCall: { kind: 'edit', name: 'write_file' }, options: [{ kind: 'allow_once', optionId: 'allow' }] },
+  }, { cwd: path.resolve('project'), sandbox: 'read-only', readOnlyShell: 'denylist' }), 'deny');
 });
 
 test('Antigravity connectInteractive passes --sandbox when sandboxed without network', t => {
@@ -417,6 +464,26 @@ test('Antigravity applies native plan mode before prompting and rejects an uncon
       assert.deepEqual(writes[2].params, { sessionId: 'saved-session', configId: 'mode', value: 'plan' });
     } finally { await client.close(); }
   }
+});
+
+test('Antigravity applies thought_level and auto mode via set_config_option', async () => {
+  const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+  const writes = [];
+  proc.stdin.on('data', data => {
+    const request = JSON.parse(data); writes.push(request);
+    const result = request.method === 'initialize' ? { agentCapabilities: { loadSession: true } }
+      : request.method === 'session/set_config_option'
+        ? { configOptions: [{ id: request.params.configId, currentValue: request.params.value }] }
+      : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : { sessionId: 'new-session' };
+    queueMicrotask(() => proc.stdout.write(JSON.stringify({ id: request.id, result }) + '\n'));
+  });
+  const client = connectInteractive({ agent: 'antigravity', cwd: '/project', effort: 'high', mode: 'auto', spawn: () => proc });
+  try {
+    await client.prompt('Check');
+    assert.deepEqual(writes.map(r => r.method), ['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option', 'session/prompt']);
+    assert.deepEqual(writes[2].params, { sessionId: 'new-session', configId: 'thought_level', value: 'high' });
+    assert.deepEqual(writes[3].params, { sessionId: 'new-session', configId: 'mode', value: 'auto' });
+  } finally { await client.close(); }
 });
 
 for (const agent of ['opencode', 'antigravity']) test(`${agent} closes its session only when initialize advertises close`, async () => {

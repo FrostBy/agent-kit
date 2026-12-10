@@ -109,7 +109,7 @@ node statusline.js --codex --preview    # sample umbrella with three repositorie
 
 Global and project [model policies](docs/agent-models.md) control connector priority and allowed models. `--agent opencode` runs the OpenCode V2 CLI through ACP, including models restricted to the OpenCode client.
 
-**Broker.** Run Codex (shared app-server), Kimi (`kimi acp`), Claude (persistent stream-json), OpenCode (ACP) or Antigravity (`agy acp`) as background workers. Questions, permissions, cancellation and session resumption use the same broker commands. Kimi, Claude, OpenCode and Antigravity queue busy messages for the next turn (`steer=false`). Point `--state` at the scratchpad the statusline reads. `send/wait` print and acknowledge the result. Commands, executable overrides and delivery options are in the [broker guide](scripts/agents/README.md).
+**Broker.** Run Codex (shared app-server), Kimi (`kimi acp`), Claude (persistent stream-json), OpenCode (ACP) or Antigravity (`agy acp`) as background workers. Questions, permissions, cancellation and session resumption use the same broker commands. Kimi, Claude, OpenCode and Antigravity queue busy messages for the next turn (`steer=false`). Point `--state` at the scratchpad the statusline reads. `send/wait` print and acknowledge the result. `send --notify` queues a follow-up for asynchronous delivery through the active event receiver. Commands, executable overrides and delivery options are in the [broker guide](scripts/agents/README.md).
 
 ```sh
 node scripts/agents/broker.js --agent codex --name reviewer --state /tmp/scratchpad --prompt /tmp/prompt.md --cwd /path/to/project
