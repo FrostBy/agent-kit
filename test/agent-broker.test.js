@@ -1039,3 +1039,45 @@ test('WSL Claude scratchpad sets state.owner without probing Windows ownerPid', 
   assert.equal(saved.ownerPid, undefined);
   assert.equal(identityCalled, false);
 });
+
+test('Codex broker includes proxy stderr and falls back to dedicated stdio when daemon socket is unavailable', async t => {
+  const { connectProxy } = require('../src/agents/codex-client');
+  const reasons = [];
+  const client = connectProxy({
+    mode: 'proxy',
+    onDisconnect: why => reasons.push(why),
+    spawn() {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: Object.assign(new PassThrough(), { destroy() {} }),
+        stdout: Object.assign(new PassThrough(), { destroy() {} }),
+        stderr: Object.assign(new PassThrough(), { destroy() {} }),
+        kill() {},
+      });
+      queueMicrotask(() => {
+        child.stderr.write('Error: failed to connect to socket at app-server-control.sock (os error 10061)\n');
+        child.emit('exit', 1);
+      });
+      return child;
+    },
+  });
+  await assert.rejects(client.ready);
+  assert.match(reasons[0], /proxy exit 1:.*failed to connect to socket.*10061/);
+
+  const f = fixture(t, 'codex'), spawnedModes = [];
+  const original = f.context.require;
+  f.context.require = name => name === '../../src/agents/codex-client' ? {
+    ...original(name),
+    connectProxy(opts) {
+      spawnedModes.push(opts.mode);
+      if (opts.mode === 'proxy') {
+        queueMicrotask(() => opts.onDisconnect('proxy exit 1: Error: failed to connect to socket at app-server-control.sock (os error 10061)'));
+        return { ready: Promise.reject({ reason: 'disconnected' }), alive: false, request: () => Promise.reject({ reason: 'disconnected' }), notify() {}, close() {}, lost() {} };
+      }
+      return original(name).connectProxy(opts);
+    },
+  } : original(name);
+  f.run(); await settle();
+  assert.deepEqual(spawnedModes, ['proxy', 'stdio']);
+  assert.equal(f.state().status, 'running');
+  assert.equal(fs.readFileSync(path.join(f.root, 'worker.events.jsonl'), 'utf8').trim(), '');
+});

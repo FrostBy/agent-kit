@@ -2,6 +2,12 @@
 const { spawn: defaultSpawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 
+const DAEMON_UNAVAILABLE_RE = /failed to connect to socket|app-server-control\.sock|os error 10061|connection refused|ECONNREFUSED|ENOENT.*app-server-control/i;
+
+function isDaemonUnavailable(message = '') {
+  return DAEMON_UNAVAILABLE_RE.test(String(message));
+}
+
 function sandboxError(env, message = '') {
   if ((!env.USERPROFILE && !env.HOME) || /Could not find home directory/i.test(message)) {
     return Object.assign(Error('брокер запущен в песочнице Codex; запускайте вне песочницы (require_escalated) через Start-Process'), { code: 'CODEX_SANDBOX' });
@@ -78,9 +84,13 @@ function connectProxy({ env = process.env, spawn = defaultSpawn, mode = 'proxy',
       }
     }
   }
+  const exitLabel = stdio ? 'stdio' : 'proxy';
   proc.on('error', e => lost(`spawn error ${e.message}`));
-  proc.on('exit', code => lost(`proxy exit ${code}`));
-  proc.stdin.on?.('error', e => lost(`proxy stdin ${e.message}`));
+  proc.on('exit', code => {
+    const detail = stderr.replace(/\s+/g, ' ').trim().slice(-240);
+    lost(detail ? `${exitLabel} exit ${code}: ${detail}` : `${exitLabel} exit ${code}`);
+  });
+  proc.stdin.on?.('error', e => lost(`${exitLabel} stdin ${e.message}`));
   let stderr = '';
   proc.stderr.on('data', data => {
     log(`proxy stderr ${String(data).trim().slice(0, 300)}`);
@@ -119,4 +129,4 @@ function connectProxy({ env = process.env, spawn = defaultSpawn, mode = 'proxy',
     lost,
   };
 }
-module.exports = { connectProxy, sandboxError };
+module.exports = { connectProxy, sandboxError, isDaemonUnavailable };

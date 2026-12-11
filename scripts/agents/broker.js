@@ -9,7 +9,7 @@
 // через `codex app-server proxy`, config.toml не меняется, настройки идут параметрами потока.
 'use strict';
 const { spawn } = require('node:child_process');
-const { connectProxy, sandboxError } = require('../../src/agents/codex-client');
+const { connectProxy, sandboxError, isDaemonUnavailable } = require('../../src/agents/codex-client');
 const { plain } = require('../../src/agents/codex-path');
 const { resolve: resolvePolicy, ANTIGRAVITY_MODES } = require('../../src/agents/model-policy');
 const { syncThreads } = require('../../src/agents/sync-protection');
@@ -280,9 +280,11 @@ function runCodex() {
     };
   };
 
+  let transportMode = 'proxy';
   function connect() {
     if (closing) return;
-    const c = connectProxy({ env: process.env, mode: 'proxy', spawn, log, timeout: REQUEST_MS,
+    const mode = transportMode;
+    const c = connectProxy({ env: process.env, mode, spawn, log, timeout: REQUEST_MS,
       onNotification: msg => onMessage(c, msg),
       onRequest: msg => onRequest(c, msg),
       onDisconnect: why => {
@@ -292,6 +294,12 @@ function runCodex() {
         if (!closing && error) {
           emit('error', { source: 'transport', message: error.message, retriable: false }, { turnId, summary: error.message });
           log(error.message); console.error(error.message); void done('error', 1); return;
+        }
+        if (!closing && mode === 'proxy' && state.orchestrator?.agent !== 'codex' && isDaemonUnavailable(why)) {
+          transportMode = 'stdio';
+          log('shared Codex app-server daemon unavailable; falling back to dedicated stdio:// app-server');
+          connect();
+          return;
         }
         if (!closing) emit('error', { source: 'transport', message: why, retriable: true }, { turnId, summary: why });
         if (!closing) reconnect();
