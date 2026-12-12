@@ -49,7 +49,10 @@ function resolveSelection(opts, platform = process.platform, manifest = readMani
 }
 
 function choose(input = process.stdin, output = process.stdout) {
-  const choices = items(), requested = new Set(['claude']);
+  const choices = items(), requested = new Set(['claude']), tools = new Set();
+  for (const id of ['claude', 'codex', 'antigravity', 'kimi', 'opencode', 'git', 'uv', 'python', 'rust', ...(process.platform === 'win32' ? ['msvc'] : [])]) {
+    choices.push({ id, tool: true, label: 'Install if missing', available: true, dependencies: [] });
+  }
   let cursor = 0, drawn = 0;
   return new Promise((resolve, reject) => {
     function draw() {
@@ -57,15 +60,18 @@ function choose(input = process.stdin, output = process.stdout) {
       const selection = resolveSelection({ only: [...requested] });
       const lines = ['agent-kit — arrows: move; Space: toggle; Enter: install; Ctrl+C: cancel', ...choices.map((item, index) => {
         const auto = selection.automatic.includes(item.id);
-        const checked = selection.selected.some(s => s.id === item.id);
+        const checked = item.tool ? tools.has(item.id) : selection.selected.some(s => s.id === item.id);
         return `${index === cursor ? '>' : ' '} [${checked ? 'x' : ' '}] ${item.id}${auto ? ' (required)' : ''}${item.dependencies.length ? ` (requires ${item.dependencies.join(',')})` : ''}: ${item.available ? item.label : 'TODO: Windows only'}`;
       })];
-      output.write(lines.map(line => line.slice(0, Math.max(20, (output.columns || 100) - 1))).join('\n') + '\n');
-      drawn = lines.length;
+      const height = Math.max(1, (output.rows || 30) - 2);
+      const start = Math.max(0, cursor + 1 - height);
+      const visible = [lines[0], ...lines.slice(start + 1, start + height + 1)];
+      output.write(visible.map(line => line.slice(0, Math.max(20, (output.columns || 100) - 1))).join('\n') + '\n');
+      drawn = visible.length;
     }
     function finish(error) {
       input.off('keypress', keypress); input.setRawMode(false); input.pause(); output.write('\x1b[?25h');
-      if (error) reject(error); else resolve({ only: [...requested] });
+      if (error) reject(error); else resolve({ only: [...requested], tools: [...tools] });
     }
     function keypress(text, key = {}) {
       try {
@@ -75,7 +81,8 @@ function choose(input = process.stdin, output = process.stdout) {
         if (key.name === 'down') cursor = (cursor + 1) % choices.length;
         if (key.name === 'space' && choices[cursor].available) {
           const id = choices[cursor].id;
-          if (requested.has(id)) requested.delete(id); else requested.add(id);
+          const target = choices[cursor].tool ? tools : requested;
+          if (target.has(id)) target.delete(id); else target.add(id);
         }
         draw();
       } catch (error) { finish(error); }
@@ -152,15 +159,24 @@ async function main(args = process.argv.slice(2), {
   log = console.log, exec = run, requirements = checkRequirements, chooseItems = choose, ask = confirm,
 } = {}) {
   if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('Node.js 20+ is required: https://nodejs.org/');
+  if (['export-profile', 'doctor'].includes(args[0]) || args.some(arg => arg === '--profile' || arg.startsWith('--profile='))) {
+    return require('./src/setup/profile').main(args, { env, platform, exec, log, requirements });
+  }
+  if (args[0] === 'install') args = args.slice(1);
   let opts = parseArgs(args);
   if (opts.help || opts.list) {
     log('node install.js [--yes] [--only claude,statusline,...,voice] [--skip id,...] [--list]');
+    log('node install.js export-profile [--out FILE] [--include-content] | --profile FILE [--dry-run] | doctor [--profile FILE]');
     for (const item of items(platform)) log(`${item.id}: ${item.label}${item.dependencies.length ? ` (requires ${item.dependencies.join(',')})` : ''}${item.available ? '' : ' — TODO: Windows only'}`);
     return;
   }
   if (!opts.yes && !opts.only && !opts.skip) {
     if (!tty) throw new Error('No TTY: use --yes, --only id,..., --skip id,... or --list');
     opts = await chooseItems();
+    if (opts.tools?.length) {
+      return require('./src/setup/profile').main(['install'], { env, platform, exec, log, requirements,
+        input: { version: 1, components: opts.only, tools: opts.tools } });
+    }
   }
   const selection = resolveSelection(opts, platform);
   if (selection.features.length) {
@@ -188,5 +204,5 @@ async function main(args = process.argv.slice(2), {
   if (selection.selected.some(item => item.id === 'antigravity-sync')) require('./src/sync/install').configureAntigravity({ env, log });
   if (selection.selected.some(item => item.id === 'voice')) await configureVoice({ env, yes: opts.yes, confirm: tty ? ask : undefined, log });
 }
-if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
 module.exports = { items, parseArgs, resolveSelection, voiceSetting, configureVoice, main, choose };
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

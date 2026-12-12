@@ -38,7 +38,7 @@ Fable 5.1 high   ctx ▰▰▱▱▱ 42% 84k/200k   ⚙  Edit render.js   📋 3
   - короткий `CARGO_HOME` (подойдёт созданный вручную junction) или включённый Windows `LongPathsEnabled`; при риске MAX_PATH для rusty_v8 сборка напечатает команды исправления;
   - десятки ГБ на диске и от 20 минут на первую release-сборку.
 
-Установщик только проверяет требования и печатает команды, сам ничего не ставит.
+Чтобы поставить недостающие инструменты, отметьте их в мастере установки (Install if missing). Команды вида `--only statusline` по-прежнему только проверяют зависимости.
 
 ## Быстрый старт
 
@@ -59,6 +59,19 @@ node install.js --yes --skip voice
 Перед изменениями делается бэкап настроек и `config.toml`; `CLAUDE_CONFIG_DIR` и `CODEX_HOME` учитываются. [Шаблон голоса](templates/codex-voice-prompt.md) основан на realtime-промпте Codex ([Apache-2.0](patches/LICENSE.Apache-2.0)).
 
 Полный дифф, повторы при перегрузке и ускорение голоса основаны на патчах [booxter](https://github.com/booxter), см. [Благодарности](#благодарности).
+
+## Перенос на другую машину
+
+На обеих машинах нужны Node.js 20+ и копия репозитория. Выполните первую команду на старой машине, перенесите приватный JSON и выполните остальные три на новой.
+
+```sh
+node install.js export-profile --out my-setup.json
+node install.js --profile my-setup.json --dry-run
+node install.js --profile my-setup.json
+node install.js doctor --profile my-setup.json
+```
+
+Для переноса инструкций, правил, ролей и текстовых файлов скиллов добавьте к первой команде `--include-content`. Перед переносом проверьте права, пути и аргументы MCP. Файл храните приватно. В аккаунты на новой машине нужно войти отдельно. [Профили и WSL](docs/setup.md).
 
 ## Codex
 

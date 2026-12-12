@@ -1,6 +1,6 @@
 {
   "name": "agent-kit",
-  "version": "0.7.7",
+  "version": "0.8.0",
   "description": "Agent kit for Claude Code, Codex CLI, and Antigravity CLI with a shared statusline, session sync, an agent broker, and Codex patches.",
   "bin": {
     "agent-kit": "statusline.js",
@@ -20,6 +20,7 @@
     "scripts/agents/",
     "patches/",
     "templates/",
+    "docs/setup.md",
     "README.md",
     "README.RU.md",
     "LICENSE"

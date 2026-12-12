@@ -38,7 +38,7 @@ Fable 5.1 high   ctx ▰▰▱▱▱ 42% 84k/200k   ⚙  Edit render.js   📋 3
   - a short `CARGO_HOME` (a manual junction works) or Windows `LongPathsEnabled`; the build prints remediation commands if the rusty_v8 checkout would exceed MAX_PATH;
   - tens of GB of disk and 20+ minutes for the first release build.
 
-The installer only checks these and prints the commands; it never installs tools for you.
+Choose “Install if missing” in the wizard to install tools. Component-only commands such as `--only statusline` still check prerequisites without downloading them.
 
 ## Quick start
 
@@ -59,6 +59,19 @@ node install.js --yes --skip voice
 Settings and `config.toml` are backed up before changes; `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected. The [voice template](templates/codex-voice-prompt.md) is based on Codex's realtime backend prompt ([Apache-2.0](patches/LICENSE.Apache-2.0)).
 
 Full diff, capacity retries and faster voice are based on [booxter](https://github.com/booxter)'s patches, see [Credits](#credits).
+
+## Move a setup to another machine
+
+With Node.js 20+ and a checkout on each machine, export on the source, then copy the private JSON and run the last three commands on the destination.
+
+```sh
+node install.js export-profile --out my-setup.json
+node install.js --profile my-setup.json --dry-run
+node install.js --profile my-setup.json
+node install.js doctor --profile my-setup.json
+```
+
+Add `--include-content` to export local instructions, rules, agent definitions and text skills. Review permissions, paths and MCP arguments before transfer. Keep the file private. Sign in separately on the destination. See [setup profiles and WSL](docs/setup.md).
 
 ## Codex
 

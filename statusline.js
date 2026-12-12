@@ -15,6 +15,9 @@ const value = (name) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.l
 
 const HELP = `${pkg.name} ${pkg.version}
 
+  export-profile [--out FILE] [--include-content]  save a private setup profile
+  install --profile FILE [--dry-run]              apply a setup profile
+  doctor [--profile FILE]                         check local setup
   node install.js    choose Claude statusline, Codex features and faster voice
 
   (stdin)            render the status line from Claude Code JSON
@@ -100,6 +103,9 @@ function uninstall() {
 }
 
 async function main() {
+  if (['export-profile', 'install', 'doctor'].includes(args[0])) {
+    return require('./install').main(args);
+  }
   const refresh = value('--refresh');
   if (refresh) return refreshWorker(refresh).catch(() => {}).then(() => process.exit(0));
   if (flag('--help') || flag('-h')) return done(HELP);

@@ -2,6 +2,7 @@ node_modules/
 *.tmp
 .DS_Store
 .native/
+my-setup.json
 .serena/
 CLAUDE.md
 AGENTS.md
