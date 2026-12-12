@@ -1,10 +1,10 @@
 diff --git a/codex-rs/tui/src/history_cell/patches.rs b/codex-rs/tui/src/history_cell/patches.rs
-index ca4313b..9f1723b 100644
+index 8191cdce08c123002e8f409c5695de0140a5db98..cdf305fd1f73aef87c5d3581333074a08638d3c0 100644
 --- a/codex-rs/tui/src/history_cell/patches.rs
 +++ b/codex-rs/tui/src/history_cell/patches.rs
 @@ -45,12 +45,11 @@ impl HistoryCell for PatchHistoryCell {
      }
- 
+
      fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
 -        crate::diff_render::create_diff_preview_with_links(
 -            &self.changes,
@@ -18,10 +18,10 @@ index ca4313b..9f1723b 100644
 +    fn activity_disclosure(&self, _width: u16) -> Option<super::ActivityDisclosure> {
 +        None
      }
- 
+
      fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
 diff --git a/codex-rs/tui/src/history_cell/snapshots/codex_tui__history_cell__patches__tests__compact_patches_retain_full_changes_and_failure_details.snap b/codex-rs/tui/src/history_cell/snapshots/codex_tui__history_cell__patches__tests__compact_patches_retain_full_changes_and_failure_details.snap
-index cd1de27..e8ed24f 100644
+index cd1de270a5db7d85057bb7533e2d0551e19d6a2b..e8ed24f7cb8a9db589674727713622da34d0f472 100644
 --- a/codex-rs/tui/src/history_cell/snapshots/codex_tui__history_cell__patches__tests__compact_patches_retain_full_changes_and_failure_details.snap
 +++ b/codex-rs/tui/src/history_cell/snapshots/codex_tui__history_cell__patches__tests__compact_patches_retain_full_changes_and_failure_details.snap
 @@ -7,13 +7,18 @@ patch
@@ -32,7 +32,7 @@ index cd1de27..e8ed24f 100644
      2 -before
      2 +after
 +    3  tail
- 
+
    └ new.txt (+5 -0)
      1 +one
      2 +two

@@ -1,8 +1,8 @@
 diff --git a/codex-rs/config/src/loader/mod.rs b/codex-rs/config/src/loader/mod.rs
-index bdc19e6..3874efb 100644
+index bf965b2b23a111b99093e79880e99347532b9bdb..19b51373d63692a30f34353df01b580aec1d57c4 100644
 --- a/codex-rs/config/src/loader/mod.rs
 +++ b/codex-rs/config/src/loader/mod.rs
-@@ -1403,6 +1403,11 @@ fn sanitize_project_config(
+@@ -1481,6 +1481,11 @@ fn sanitize_project_config(
              }
          }
      }
@@ -15,13 +15,13 @@ index bdc19e6..3874efb 100644
          && let Some(policy) = table
              .get_mut("shell_environment_policy")
 diff --git a/codex-rs/config/src/types.rs b/codex-rs/config/src/types.rs
-index e23e976..193b999 100644
+index 5edf5ddd58e69576889623ddb7fd6ec596134006..d2775cc12ab0e4f9c1b1beca3aa2a6645877578b 100644
 --- a/codex-rs/config/src/types.rs
 +++ b/codex-rs/config/src/types.rs
-@@ -854,6 +854,38 @@ pub struct ModelAvailabilityNuxConfig {
+@@ -888,6 +888,38 @@ pub struct ModelAvailabilityNuxConfig {
  /// Fallback resize-reflow row cap when Codex cannot identify a terminal-specific scrollback size.
  pub const DEFAULT_TERMINAL_RESIZE_REFLOW_FALLBACK_MAX_ROWS: usize = 1_000;
- 
+
 +fn default_status_line_command_refresh_interval_ms() -> u64 {
 +    1_000
 +}
@@ -57,27 +57,26 @@ index e23e976..193b999 100644
  /// One reusable prompt or slash command submitted through the TUI composer.
  #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
  #[schemars(deny_unknown_fields, rename = "Preset")]
-@@ -997,6 +1029,13 @@ pub struct Tui {
-     #[serde(default)]
-     pub status_line: Option<Vec<String>>,
- 
+@@ -1079,6 +1111,12 @@ pub struct Tui {
+
+     /// Local status line selection. Set to "default" for built-in items or specify an MCP server and tool.
+     pub status_line_provider: Option<Box<StatusLineSelection>>,
 +    /// Optional command-backed status-line renderer.
 +    ///
 +    /// Codex writes a versioned JSON session snapshot to stdin and renders the
 +    /// command's stdout. This setting is ignored in project-local config.
 +    #[serde(default)]
 +    pub status_line_command: Option<TuiStatusLineCommand>,
-+
+
      /// Color status line items with colors derived from the active syntax theme.
      /// Defaults to `true`.
-     #[serde(default = "default_true")]
 diff --git a/codex-rs/core/config.schema.json b/codex-rs/core/config.schema.json
-index bfbd2b7..7c95cb7 100644
+index 5cb6a01ba9e305f847292e0511a8cf7437527203..5d290b861f3698553d53a36b95615c6b2e334502 100644
 --- a/codex-rs/core/config.schema.json
 +++ b/codex-rs/core/config.schema.json
-@@ -5674,6 +5674,15 @@
-           },
-           "type": "array"
+@@ -6113,6 +6113,15 @@
+           ],
+           "description": "Local status line selection. Set to \"default\" for built-in items or specify an MCP server and tool."
          },
 +        "status_line_command": {
 +          "allOf": [
@@ -91,7 +90,7 @@ index bfbd2b7..7c95cb7 100644
          "status_line_use_colors": {
            "default": true,
            "description": "Color status line items with colors derived from the active syntax theme. Defaults to `true`.",
-@@ -6992,6 +7001,44 @@
+@@ -7506,6 +7515,44 @@
        },
        "type": "object"
      },
@@ -136,31 +135,11 @@ index bfbd2b7..7c95cb7 100644
      "TuiVimNormalKeymap": {
        "additionalProperties": false,
        "description": "Vim normal-mode keybindings for modal editing inside text areas.\n\nActions that use uppercase letters (like `A` for append-line-end) should be specified as `shift-a` in config; the runtime matcher handles cross-terminal shift-reporting differences automatically.",
-diff --git a/codex-rs/core/src/config/config_tests.rs b/codex-rs/core/src/config/config_tests.rs
-index 2d41d3f..b01c9a9 100644
---- a/codex-rs/core/src/config/config_tests.rs
-+++ b/codex-rs/core/src/config/config_tests.rs
-@@ -1412,6 +1412,7 @@ fn config_toml_deserializes_model_availability_nux() {
-             right_click_paste: Default::default(),
-             alternate_screen: AltScreenMode::default(),
-             status_line: None,
-+            status_line_command: None,
-             status_line_use_colors: true,
-             terminal_title: None,
-             theme: None,
-@@ -4781,6 +4782,7 @@ fn tui_config_missing_notifications_field_defaults_to_enabled() {
-             right_click_paste: Default::default(),
-             alternate_screen: AltScreenMode::Auto,
-             status_line: None,
-+            status_line_command: None,
-             status_line_use_colors: true,
-             terminal_title: None,
-             theme: None,
 diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
-index 5e86ea9..287898a 100644
+index ccbd41cccc036e5f8248d021e5e0b59e5ff28a60..f75020b1c3ef616defc31a01ab5b892d306ad72f 100644
 --- a/codex-rs/core/src/config/mod.rs
 +++ b/codex-rs/core/src/config/mod.rs
-@@ -60,6 +60,7 @@ use codex_config::types::ToolSuggestDiscoverable;
+@@ -64,6 +64,7 @@ use codex_config::types::ToolSuggestDiscoverable;
  use codex_config::types::TuiKeymap;
  use codex_config::types::TuiNotificationSettings;
  use codex_config::types::TuiPetAnchor;
@@ -168,20 +147,19 @@ index 5e86ea9..287898a 100644
  use codex_config::types::UriBasedFileOpener;
  use codex_config::types::WindowsSandboxModeToml;
  use codex_core_plugins::PluginLoadOutcome;
-@@ -878,6 +879,9 @@ pub struct Config {
-     /// When unset, the TUI defaults to: `model-with-reasoning` and `current-dir`.
-     pub tui_status_line: Option<Vec<String>>,
- 
+@@ -910,6 +911,8 @@ pub struct Config {
+
+     /// Local choice of built-in status items or an MCP provider.
+     pub tui_status_line_provider: Option<Box<StatusLineSelection>>,
 +    /// Optional user-level command-backed status-line renderer.
 +    pub tui_status_line_command: Option<TuiStatusLineCommand>,
-+
+
      /// Whether to color status line items with colors from the active syntax theme.
      pub tui_status_line_use_colors: bool,
- 
-@@ -4838,6 +4842,10 @@ impl Config {
-                 .map(|t| t.alternate_screen)
+@@ -5151,6 +5154,10 @@ impl Config {
                  .unwrap_or_default(),
              tui_status_line: cfg.tui.as_ref().and_then(|t| t.status_line.clone()),
+             tui_status_line_provider: cfg.tui.as_ref().and_then(|t| t.status_line_provider.clone()),
 +            tui_status_line_command: cfg
 +                .tui
 +                .as_ref()
@@ -189,19 +167,1054 @@ index 5e86ea9..287898a 100644
              tui_status_line_use_colors: cfg
                  .tui
                  .as_ref()
+diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
+index 173089e85047ab9cf274453c2d09e7d0b60b70c3..6d656134db9267f9b0094ce2bde72df1c0320436 100644
+--- a/codex-rs/tui/src/app.rs
++++ b/codex-rs/tui/src/app.rs
+@@ -198,6 +198,7 @@ mod agent_message_consolidation;
+ mod agent_navigation;
+ mod agent_picker;
+ mod agent_status_feed;
++mod agent_tree;
+ #[cfg(any(unix, windows))]
+ mod agents_overview;
+ mod agents_overview_actions;
+@@ -1252,6 +1253,21 @@ impl App {
+         if !composer_paste && Box::pin(self.handle_sidebar_input(tui, app_server, &event)).await {
+             return Ok(AppRunControl::Continue);
+         }
++        if let TuiEvent::Mouse(press) = &event
++            && press.kind == MouseEventKind::Down(MouseButton::Left)
++            && press.modifiers.is_empty()
++            && tui.is_owned_screen()
++            && let Some(thread_id) = self.agent_tree_target(Some((press.column, press.row).into()))
++        {
++            let painted_size = tui.terminal.last_known_screen_size;
++            if tui.prepare_draw_size()? == painted_size {
++                self.conversation_frame.agent_tree.clear();
++                self.cancel_primed_browsing_for_event(&event);
++                self.select_agent_thread(tui, app_server, thread_id).await?;
++            }
++            tui.frame_requester().schedule_frame();
++            return Ok(AppRunControl::Continue);
++        }
+         if let TuiEvent::Mouse(press) = &event
+             && press.kind == MouseEventKind::Down(MouseButton::Left)
+             && self.conversation_focus_available(tui)
+@@ -1682,6 +1698,9 @@ impl App {
+         self.chat_widget.bidi_layout = tui.terminal.bidi_layout;
+         self.chat_widget
+             .set_sparkle_terminal_focus(tui.is_terminal_focused());
++        if let Some(delay) = self.agent_tree_update_delay(Instant::now()) {
++            tui.frame_requester().schedule_frame_in(delay);
++        }
+         if self.chat_widget.dot_room.is_some() {
+             self.sync_dot_footer();
+         }
+@@ -1703,12 +1722,15 @@ impl App {
+             dashboard_visible,
+         );
+         let width = self.inline_backdrop_width(screen_size.width);
++        let tree = self.agent_tree(Rect::new(0, 0, width, screen_size.height));
++        let tree_height = tree.len() as u16;
+         // Full-height inline overlays scroll history off screen without a terminal resize.
+         // Rebuild it once when returning to a content-height chat viewport.
+         let restoring_inline_viewport = !tui.is_alt_screen_active()
+             && tui.terminal.viewport_area.height == screen_size.height
+-            && self.with_chat_widget_frame(screen_size.width, width, |height, _| height)
+-                < screen_size.height;
++            && self.with_chat_widget_frame(screen_size.width, width, |height, _| {
++                height.saturating_add(tree_height)
++            }) < screen_size.height;
+         if !dashboard_visible && (dashboard_was_visible || restoring_inline_viewport) {
+             self.schedule_immediate_resize_reflow(tui);
+             self.maybe_run_resize_reflow(tui, screen_size)?;
+@@ -1720,7 +1742,7 @@ impl App {
+             let desired_height = if dashboard_visible {
+                 screen_size.height
+             } else {
+-                desired_height
++                desired_height.saturating_add(tree_height)
+             };
+             tui.draw_with_resize_reflow(desired_height, screen_size, hud, |frame| {
+                 let area = Rect {
+@@ -1728,7 +1750,11 @@ impl App {
+                     ..frame.area()
+                 };
+                 rendered_area = area;
+-                let widget_area = frame.area();
++                let mut widget_area = frame.area();
++                if tree_height < widget_area.height {
++                    widget_area.height -= tree_height;
++                    agent_tree::paint(&tree, Rect { height: widget_area.height, ..area }, None, frame.buffer);
++                }
+                 chat_widget.render(widget_area, frame.buffer);
+                 if let Some(previews) = &self.chat_widget.composer_images {
+                     frame.image_placements = previews.placements.take();
+diff --git a/codex-rs/tui/src/app/agent_navigation.rs b/codex-rs/tui/src/app/agent_navigation.rs
+index ab46065fc14c84c975cd8a13c4ca102edd435ca6..7413a81c39f7b853a9614ca252f7bf98a0842a05 100644
+--- a/codex-rs/tui/src/app/agent_navigation.rs
++++ b/codex-rs/tui/src/app/agent_navigation.rs
+@@ -51,6 +51,8 @@ pub(crate) struct AgentNavigationState {
+     /// Spawned child threads whose instructions are owned by their parent agent.
+     parent_owned_threads: HashSet<ThreadId>,
+     picker_excluded_threads: HashSet<ThreadId>,
++    parents: HashMap<ThreadId, ThreadId>,
++    pub(super) tree_activity: HashMap<ThreadId, super::agent_tree::AgentTreeActivity>,
+     /// Inactive threads with an approval outstanding in their event store.
+     pub(super) pending_approvals: HashSet<ThreadId>,
+     /// Thread IDs in the currently rendered picker, so a refresh can restore its cursor by ID.
+@@ -250,6 +252,18 @@ impl AgentNavigationState {
+         }
+     }
+
++    pub(super) fn set_parent(&mut self, child: ThreadId, parent: Option<ThreadId>) {
++        if let Some(parent) = parent
++            && child != parent
++        {
++            self.parents.insert(child, parent);
++        }
++    }
++
++    pub(super) fn parent(&self, child: ThreadId) -> Option<ThreadId> {
++        self.parents.get(&child).copied()
++    }
++
+     pub(crate) fn set_agent_path(&mut self, thread_id: ThreadId, agent_path: Option<String>) {
+         if let Some(agent_path) = agent_path
+             && let Some(entry) = self.threads.get_mut(&thread_id)
+@@ -285,6 +299,8 @@ impl AgentNavigationState {
+         self.order.clear();
+         self.stopped_threads.clear();
+         self.parent_owned_threads.clear();
++        self.parents.clear();
++        self.tree_activity.clear();
+         self.picker_excluded_threads.clear();
+         self.pending_approvals.clear();
+         self.picker_row_ids.clear();
+@@ -302,6 +318,8 @@ impl AgentNavigationState {
+         self.order.retain(|candidate| *candidate != thread_id);
+         self.stopped_threads.remove(&thread_id);
+         self.parent_owned_threads.remove(&thread_id);
++        self.parents.remove(&thread_id);
++        self.tree_activity.remove(&thread_id);
+         self.picker_excluded_threads.remove(&thread_id);
+     }
+
+diff --git a/codex-rs/tui/src/app/agent_picker.rs b/codex-rs/tui/src/app/agent_picker.rs
+index fa3d26cd61d024d21d6318a6fb9b904a86a60da8..1b5a93d1c95986d6c2a309a2f3210be0bdcdaf21 100644
+--- a/codex-rs/tui/src/app/agent_picker.rs
++++ b/codex-rs/tui/src/app/agent_picker.rs
+@@ -248,6 +248,7 @@ impl App {
+                 continue;
+             }
+             let agent_path = crate::app_server_session::source_agent_path(&thread.source);
++            let parent = super::loaded_threads::thread_spawn_parent_thread_id(&thread.source);
+             let agent_nickname = thread
+                 .agent_nickname
+                 .or_else(|| previous.and_then(|entry| entry.agent_nickname.clone()));
+@@ -258,6 +259,7 @@ impl App {
+                 self.threads.agent_navigation.mark_parent_owned(thread_id);
+             }
+             self.upsert_agent_picker_thread(thread_id, agent_nickname, agent_role, is_closed);
++            self.threads.agent_navigation.set_parent(thread_id, parent);
+             self.threads
+                 .agent_navigation
+                 .set_agent_path(thread_id, agent_path);
+diff --git a/codex-rs/tui/src/app/agent_status_feed.rs b/codex-rs/tui/src/app/agent_status_feed.rs
+index 3410943ecf0e82d5d5d9f5e84dca600c13b8f61f..4e1f6f39b8e42352c6be1d2e7c8164adcc5d2975 100644
+--- a/codex-rs/tui/src/app/agent_status_feed.rs
++++ b/codex-rs/tui/src/app/agent_status_feed.rs
+@@ -136,7 +136,7 @@ impl AgentStatusThreadPreview {
+     }
+ }
+
+-fn activity_summary(item: &ThreadItemPayload) -> Option<String> {
++pub(super) fn activity_summary(item: &ThreadItemPayload) -> Option<String> {
+     let summary = match item {
+         ThreadItemPayload::AgentMessage { text, .. } | ThreadItemPayload::Plan { text, .. } => text,
+         ThreadItemPayload::Reasoning { summary, .. } => summary.last()?,
+diff --git a/codex-rs/tui/src/app/agent_tree.rs b/codex-rs/tui/src/app/agent_tree.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb770be957d6cc12c6365377a5ad9f647c2e5426
+--- /dev/null
++++ b/codex-rs/tui/src/app/agent_tree.rs
+@@ -0,0 +1,862 @@
++use super::App;
++use codex_app_server_protocol::ServerNotification;
++use codex_app_server_protocol::SubAgentActivityKind;
++use codex_app_server_protocol::ThreadActiveFlag;
++use codex_app_server_protocol::ThreadItemPayload;
++use codex_app_server_protocol::ThreadStatus;
++use codex_app_server_protocol::TurnStatus;
++use codex_protocol::ThreadId;
++use codex_utils_elapsed::format_duration;
++use ratatui::buffer::Buffer;
++use ratatui::layout::Position;
++use ratatui::layout::Rect;
++use ratatui::style::Color;
++use ratatui::style::Stylize;
++use ratatui::text::Line;
++use ratatui::text::Span;
++use ratatui::widgets::Widget;
++use std::collections::HashMap;
++use std::collections::HashSet;
++use std::time::Duration;
++use std::time::Instant;
++
++const COMPLETION_GRACE: Duration = Duration::from_secs(30);
++const FINISHED_AGENTS_HINT: &str = "/subagents to see finished agents";
++
++#[derive(Debug, Default)]
++pub(super) struct AgentTreeActivity {
++    started: Option<Instant>,
++    finished: Option<(TurnStatus, Instant)>,
++    summary: Option<String>,
++    tokens: Option<i64>,
++    waiting: Option<&'static str>,
++}
++
++impl AgentTreeActivity {
++    fn finish(&mut self, status: TurnStatus, now: Instant) -> bool {
++        if status == TurnStatus::InProgress
++            || self
++                .finished
++                .as_ref()
++                .is_some_and(|(previous, _)| *previous == status)
++        {
++            return false;
++        }
++        self.finished = Some((status, now));
++        self.waiting = None;
++        true
++    }
++
++    fn metrics(&self, now: Instant) -> String {
++        let mut parts = Vec::new();
++        if let Some(waiting) = self.waiting {
++            parts.push(waiting.into());
++        }
++        if let Some((status, _)) = &self.finished {
++            match status {
++                TurnStatus::Failed => parts.push("failed".into()),
++                TurnStatus::Interrupted => parts.push("stopped".into()),
++                _ => {}
++            }
++        }
++        if let Some(started) = self.started {
++            let end = self.finished.as_ref().map_or(now, |(_, ended)| *ended);
++            parts.push(format_duration(end.saturating_duration_since(started)));
++        }
++        if let Some(tokens) = self.tokens.filter(|tokens| *tokens > 0) {
++            parts.push(format!(
++                "{} tokens",
++                crate::status::format_tokens_compact(tokens)
++            ));
++        }
++        parts.join(" · ")
++    }
++}
++
++impl App {
++    pub(super) fn update_agent_tree_activity(
++        &mut self,
++        id: ThreadId,
++        notification: &ServerNotification,
++        turn_stopped: bool,
++    ) {
++        if self.primary_thread_id == Some(id) || self.threads.side_threads.contains_key(&id) {
++            return;
++        }
++        let Some(entry) = self.threads.agent_navigation.get(&id) else {
++            return;
++        };
++        let running = entry.is_running;
++        let now = Instant::now();
++        let liveness_changed = if let ServerNotification::ThreadStatusChanged(event) = notification
++        {
++            // A newly attached TUI can see status notifications before it watches a child turn.
++            let reported_running = matches!(event.status, ThreadStatus::Active { .. });
++            if running != reported_running {
++                if reported_running {
++                    self.threads.agent_navigation.mark_running(id);
++                } else {
++                    self.threads.agent_navigation.mark_stopped(id);
++                }
++                self.threads.agent_navigation
++                    .get(&id)
++                    .is_some_and(|entry| entry.is_running != running)
++            } else {
++                false
++            }
++        } else {
++            false
++        };
++        let state = self.threads.agent_navigation.tree_activity.entry(id).or_default();
++        if liveness_changed && !running {
++            state.started = Some(now);
++            state.finished = None;
++            state.summary = None;
++            state.waiting = None;
++        }
++        let redraw = match notification {
++            ServerNotification::TurnStarted(event) => {
++                state.started = Some(
++                    event
++                        .turn
++                        .started_at
++                        .and_then(|started| chrono::Utc::now().timestamp().checked_sub(started))
++                        .and_then(|seconds| u64::try_from(seconds).ok())
++                        .and_then(|seconds| now.checked_sub(Duration::from_secs(seconds)))
++                        .unwrap_or(now),
++                );
++                state.finished = None;
++                state.summary = None;
++                state.waiting = None;
++                true
++            }
++            ServerNotification::TurnCompleted(event) if turn_stopped => {
++                state.finish(event.turn.status.clone(), now)
++            }
++            ServerNotification::ThreadStatusChanged(event) => {
++                if matches!(event.status, ThreadStatus::SystemError)
++                    && running
++                    && state.finished.is_none()
++                {
++                    state.finish(TurnStatus::Failed, now)
++                } else {
++                    let waiting = match &event.status {
++                        ThreadStatus::Active { active_flags }
++                            if active_flags.contains(&ThreadActiveFlag::WaitingOnApproval) =>
++                        {
++                            Some("awaiting approval")
++                        }
++                        ThreadStatus::Active { active_flags }
++                            if active_flags.contains(&ThreadActiveFlag::WaitingOnUserInput) =>
++                        {
++                            Some("awaiting input")
++                        }
++                        _ => None,
++                    };
++                    let changed = state.waiting != waiting;
++                    state.waiting = waiting;
++                    changed
++                }
++            }
++            ServerNotification::ThreadTokenUsageUpdated(event) => {
++                let tokens = Some(event.token_usage.total.total_tokens);
++                let changed = state.tokens != tokens;
++                state.tokens = tokens;
++                changed
++            }
++            ServerNotification::ItemStarted(event) => {
++                Self::update_agent_tree_summary(state, &event.item.payload)
++            }
++            ServerNotification::ItemCompleted(event) => {
++                Self::update_agent_tree_summary(state, &event.item.payload)
++            }
++            _ => false,
++        };
++        if redraw || liveness_changed {
++            self.chat_widget.request_redraw();
++        }
++    }
++
++    fn update_agent_tree_summary(state: &mut AgentTreeActivity, item: &ThreadItemPayload) -> bool {
++        let summary = match item {
++            ThreadItemPayload::CommandExecution { .. } => Some("Shell command".into()),
++            _ => super::agent_status_feed::activity_summary(item),
++        };
++        let Some(summary) = summary else {
++            return false;
++        };
++        let summary = summary.replace(char::is_control, " ");
++        if state.summary.as_deref() == Some(summary.as_str()) {
++            return false;
++        }
++        state.summary = Some(summary);
++        true
++    }
++
++    pub(super) fn update_agent_tree_spawn_activity(
++        &mut self,
++        id: ThreadId,
++        item: &ThreadItemPayload,
++    ) {
++        let ThreadItemPayload::SubAgentActivity { kind, .. } = item else {
++            return;
++        };
++        let running = self
++            .threads
++            .agent_navigation
++            .get(&id)
++            .is_some_and(|entry| entry.is_running);
++        let now = Instant::now();
++        let state = self.threads.agent_navigation.tree_activity.entry(id).or_default();
++        match kind {
++            SubAgentActivityKind::Started if running => {
++                state.started.get_or_insert(now);
++            }
++            SubAgentActivityKind::Completed if state.finished.is_none() => {
++                state.finish(TurnStatus::Completed, now);
++            }
++            SubAgentActivityKind::Interrupted if state.finished.is_none() => {
++                state.finish(TurnStatus::Interrupted, now);
++            }
++            _ => {}
++        }
++    }
++
++    pub(super) fn agent_tree_update_delay(&self, now: Instant) -> Option<Duration> {
++        if self.overlay.is_some() || !self.chat_widget.no_modal_or_popup_active() {
++            return None;
++        }
++        let navigation = &self.threads.agent_navigation;
++        navigation
++            .tree_activity
++            .iter()
++            .filter_map(|(id, state)| {
++                if let Some((_, ended)) = state.finished.as_ref() {
++                    let expires = *ended + COMPLETION_GRACE;
++                    return (expires > now).then(|| expires - now);
++                }
++                navigation
++                    .get(id)
++                    .is_some_and(|entry| entry.is_running && !entry.is_closed)
++                    .then_some(Duration::from_secs(1))
++            })
++            .min()
++    }
++
++    pub(super) fn agent_tree(&self, area: Rect) -> Vec<(Option<ThreadId>, Line<'static>)> {
++        let Some(main) = self.primary_thread_id else {
++            return Vec::new();
++        };
++        if area.width < 8
++            || area.height < 6
++            || self.overlay.is_some()
++            || !self.chat_widget.no_modal_or_popup_active()
++        {
++            return Vec::new();
++        }
++
++        let navigation = &self.threads.agent_navigation;
++        let current = self.current_displayed_thread_id();
++        let agents: Vec<_> = navigation
++            .visible_threads()
++            .into_iter()
++            .filter(|(id, _)| *id != main && !self.threads.side_threads.contains_key(id))
++            .collect();
++        let paths: HashMap<_, _> = agents
++            .iter()
++            .filter_map(|(id, entry)| Some((entry.agent_path.as_deref()?, *id)))
++            .collect();
++        let root_path = navigation
++            .get(&main)
++            .and_then(|entry| entry.agent_path.as_deref())
++            .unwrap_or("/root");
++
++        let mut parents = HashMap::new();
++        for &(id, entry) in &agents {
++            let parent = navigation.parent(id).or_else(|| {
++                // V2 activity can arrive before the thread metadata with its parent ID.
++                let (path, _) = entry.agent_path.as_deref()?.rsplit_once('/')?;
++                if path == root_path {
++                    Some(main)
++                } else {
++                    paths.get(path).copied()
++                }
++            });
++            if let Some(parent) = parent
++                && parent != id
++            {
++                parents.insert(id, parent);
++            }
++        }
++
++        let mut path = vec![current.unwrap_or(main)];
++        while *path.last().unwrap_or(&main) != main {
++            let Some(parent) = parents.get(path.last().unwrap_or(&main)).copied() else {
++                break;
++            };
++            if path.contains(&parent) {
++                break;
++            }
++            path.push(parent);
++        }
++        if path.last() != Some(&main) {
++            path = vec![main];
++        }
++        path.reverse();
++
++        let now = Instant::now();
++        let visible: HashSet<_> = agents
++            .iter()
++            .filter(|(id, entry)| {
++                let finished = navigation
++                    .tree_activity
++                    .get(id)
++                    .and_then(|state| state.finished.as_ref());
++                let active = finished.is_none() && entry.is_running && !entry.is_closed;
++                let grace = finished.is_some_and(|(status, ended)| {
++                    *status != TurnStatus::Completed
++                        && now.saturating_duration_since(*ended) < COMPLETION_GRACE
++                });
++                active || grace || path.contains(id) || navigation.pending_approvals.contains(id)
++            })
++            .map(|(id, _)| *id)
++            .collect();
++        let mut children = HashMap::<ThreadId, Vec<ThreadId>>::new();
++        for (id, _) in agents {
++            if !visible.contains(&id) {
++                continue;
++            }
++            // A running descendant remains reachable when its parent leaves the footer.
++            let parent = std::iter::successors(parents.get(&id).copied(), |parent| {
++                parents.get(parent).copied()
++            })
++            .take(parents.len())
++            .find(|parent| *parent == main || visible.contains(parent));
++            if let Some(parent) = parent {
++                children.entry(parent).or_default().push(id);
++            }
++        }
++        let hint = navigation.tree_activity.values().any(|state| {
++            state.finished.as_ref().is_some_and(|(status, ended)| {
++                *status == TurnStatus::Completed
++                    && now.saturating_duration_since(*ended) < COMPLETION_GRACE
++            })
++        });
++
++        let width = usize::from(area.width - 2);
++        let fit = |line, width| {
++            crate::line_truncation::truncate_line_with_ellipsis_if_overflow(line, width)
++        };
++        let secondary = crate::style::secondary_text_style();
++        let secondary = if secondary.fg == Some(Color::Reset) {
++            secondary.dim()
++        } else {
++            secondary
++        };
++        let style_row = |line: Line<'static>, id| {
++            let line = if current == Some(id) {
++                line.bold()
++            } else {
++                line.style(secondary)
++            };
++            if navigation.pending_approvals.contains(&id)
++                || navigation
++                    .tree_activity
++                    .get(&id)
++                    .is_some_and(|state| state.waiting.is_some())
++            {
++                line.yellow()
++            } else {
++                line
++            }
++        };
++        let hint_row = || {
++            (
++                None,
++                fit(Line::raw(FINISHED_AGENTS_HINT), width).style(secondary),
++            )
++        };
++        if !children.contains_key(&main) {
++            return if hint { vec![hint_row()] } else { Vec::new() };
++        }
++        let row = |id, depth: usize, last, expanded| {
++            let branch = if depth == 0 {
++                ""
++            } else if last {
++                "└─ "
++            } else {
++                "├─ "
++            };
++            let indent = " ".repeat((depth.saturating_sub(1) * 2).min(width.saturating_sub(8)));
++            let mark = if current == Some(id) { "●" } else { "○" };
++            let count = if expanded {
++                0
++            } else {
++                descendant_count(id, &children)
++            };
++            let suffix = if count > 0 {
++                format!(" (+{count})")
++            } else {
++                String::new()
++            };
++            let mut line = Line::raw(format!(
++                "{indent}{branch}{mark} {}",
++                self.agent_tree_label(id)
++            ));
++            let state = navigation.tree_activity.get(&id);
++            let metrics = state.map_or_else(String::new, |state| state.metrics(now));
++            let metrics_width = Line::raw(metrics.as_str()).width();
++            let show_metrics = metrics_width > 0 && metrics_width + suffix.len() + 10 <= width;
++            let label_width = if show_metrics {
++                width - metrics_width - 2
++            } else {
++                width
++            };
++            if suffix.len() + 1 < label_width {
++                line = fit(line, label_width - suffix.len());
++                if !suffix.is_empty() {
++                    line.spans.push(Span::raw(suffix));
++                }
++            } else {
++                line = fit(line, label_width);
++            }
++            if let Some(summary) = state.and_then(|state| state.summary.as_deref())
++                && line.width() + 6 <= label_width
++            {
++                let summary = fit(
++                    Line::raw(format!("  {summary}")),
++                    label_width - line.width(),
++                );
++                line.spans.extend(summary.spans);
++            }
++            if show_metrics {
++                let gap = width - metrics_width - line.width();
++                line.spans
++                    .push(Span::raw(format!("{}{metrics}", " ".repeat(gap))));
++            }
++            (Some(id), style_row(line, id))
++        };
++
++        let root = if current == Some(main) {
++            "● main"
++        } else {
++            "○ main"
++        };
++        let mut rows = vec![(Some(main), style_row(Line::raw(root), main))];
++        let focused = path.pop().unwrap_or(main);
++        let parent = path.last().copied().unwrap_or(main);
++        let depth = path.len().saturating_sub(1);
++        for (depth, ancestor) in path.into_iter().skip(1).enumerate() {
++            rows.push(row(ancestor, depth, true, true));
++        }
++        let peers = children.get(&parent).map(Vec::as_slice).unwrap_or_default();
++        for (index, &id) in peers.iter().enumerate() {
++            let last = index + 1 == peers.len();
++            rows.push(row(id, depth, last, id == focused));
++            if id == focused
++                && let Some(items) = children.get(&id)
++            {
++                for (index, &child) in items.iter().enumerate() {
++                    rows.push(row(child, depth + 1, index + 1 == items.len(), false));
++                }
++            }
++        }
++
++        let max_rows = usize::from((area.height / 3).max(3));
++        if rows.len() > max_rows {
++            let focused_index = rows
++                .iter()
++                .position(|(id, _)| *id == Some(focused))
++                .unwrap_or(0);
++            // Keep main and the focused row accessible in a short terminal.
++            let skipped = focused_index.saturating_sub(max_rows - 2);
++            rows.drain(1..1 + skipped);
++            rows.truncate(max_rows - 1);
++            rows.push((None, fit(Line::raw("… /subagents"), width).dim()));
++        } else if hint && rows.len() < max_rows {
++            rows.push(hint_row());
++        }
++        rows
++    }
++
++    fn agent_tree_label(&self, id: ThreadId) -> String {
++        self.threads.agent_navigation
++            .get(&id)
++            .and_then(|entry| entry.agent_path.as_deref())
++            .and_then(|path| path.rsplit_once('/').map(|(_, name)| name))
++            .filter(|name| !name.is_empty())
++            .map(str::to_owned)
++            .unwrap_or_else(|| self.thread_label(id))
++            .replace(char::is_control, " ")
++    }
++
++    pub(super) fn agent_tree_target(&self, point: Option<Position>) -> Option<ThreadId> {
++        let point = point?;
++        let rows = &self.conversation_frame.agent_tree;
++        let (_, main) = rows.first()?;
++        if self.primary_thread_id != Some(*main)
++            || self.overlay.is_some()
++            || !self.chat_widget.no_modal_or_popup_active()
++            || self.transcript_view.is_select_mode()
++        {
++            return None;
++        }
++        rows.iter()
++            .find_map(|(area, id)| area.contains(point).then_some(*id))
++    }
++}
++
++fn descendant_count(id: ThreadId, children: &HashMap<ThreadId, Vec<ThreadId>>) -> usize {
++    let mut pending = vec![id];
++    let mut count = 0;
++    while let Some(parent) = pending.pop() {
++        if let Some(items) = children.get(&parent) {
++            count += items.len();
++            pending.extend_from_slice(items);
++        }
++    }
++    count
++}
++
++pub(super) fn paint(
++    rows: &[(Option<ThreadId>, Line<'static>)],
++    conversation: Rect,
++    pointer: Option<Position>,
++    buffer: &mut Buffer,
++) -> Vec<(Rect, ThreadId)> {
++    rows.iter()
++        .enumerate()
++        .filter_map(|(index, (thread, line))| {
++            let area = Rect::new(
++                conversation.x + 1,
++                conversation.bottom() + index as u16,
++                (line.width() as u16).min(conversation.width.saturating_sub(2)),
++                1,
++            );
++            if thread.is_some() && pointer.is_some_and(|point| area.contains(point)) {
++                line.clone()
++                    .style(crate::style::hover_style(line.style))
++                    .render(area, buffer);
++            } else {
++                line.render(area, buffer);
++            }
++            thread.map(|id| (area, id))
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use ratatui::style::Modifier;
++
++    #[tokio::test]
++    async fn background_events_update_metrics_and_retire_rows_without_closing_history()
++    -> color_eyre::eyre::Result<()> {
++        use codex_app_server_protocol::ItemStartedNotification;
++        use codex_app_server_protocol::ThreadStatusChangedNotification;
++        use codex_app_server_protocol::ThreadTokenUsage;
++        use codex_app_server_protocol::ThreadTokenUsageUpdatedNotification;
++        use codex_app_server_protocol::TokenUsageBreakdown;
++        use codex_app_server_protocol::Turn;
++        use codex_app_server_protocol::TurnCompletedNotification;
++        use codex_app_server_protocol::TurnStartedNotification;
++
++        let mut app = crate::app::test_support::make_test_app().await;
++        let (main, review, detail) = (ThreadId::new(), ThreadId::new(), ThreadId::new());
++        app.primary_thread_id = Some(main);
++        app.bind_thread_view(Some(main));
++        for (id, path) in [(review, "/root/review"), (detail, "/root/review/detail")] {
++            app.threads.agent_navigation.upsert(id, None, None, false);
++            app.threads.agent_navigation.set_agent_path(id, Some(path.into()));
++            app.threads.agent_navigation.mark_running(id);
++        }
++        let turn = |status| Turn {
++            id: "review-turn".into(),
++            client_turn_id: None,
++            root_turn_id: None,
++            items: vec![],
++            items_view: Default::default(),
++            status,
++            error: None,
++            started_at: None,
++            completed_at: None,
++            duration_ms: None,
++        };
++        let started = || {
++            ServerNotification::TurnStarted(TurnStartedNotification {
++                thread_id: review.to_string(),
++                turn: turn(TurnStatus::InProgress),
++            })
++        };
++        app.enqueue_thread_notification(review, started()).await?;
++        let usage = TokenUsageBreakdown {
++            total_tokens: 2400,
++            input_tokens: 2000,
++            cached_input_tokens: 0,
++            cache_write_input_tokens: 0,
++            output_tokens: 400,
++            reasoning_output_tokens: 0,
++        };
++        app.enqueue_thread_notification(
++            review,
++            ServerNotification::ThreadTokenUsageUpdated(ThreadTokenUsageUpdatedNotification {
++                thread_id: review.to_string(),
++                turn_id: "review-turn".into(),
++                token_usage: ThreadTokenUsage {
++                    total: usage.clone(),
++                    last: usage,
++                    model_context_window: None,
++                },
++            }),
++        )
++        .await?;
++        let view = Rect::new(0, 0, 92, 24);
++        app.enqueue_thread_notification(
++            review,
++            ServerNotification::ItemStarted(ItemStartedNotification::new(
++                review.to_string(),
++                "review-turn".into(),
++                ThreadItemPayload::Reasoning {
++                    id: "reason".into(),
++                    summary: vec!["Inspect tests".into()],
++                    content: vec![],
++                },
++                /*started_at_ms*/ 0,
++            )),
++        )
++        .await?;
++        let rows = app.agent_tree(view);
++        let row = rows[1].1.to_string();
++        assert!(row.contains("review (+1)"));
++        assert!(row.contains("Inspect tests"));
++        assert!(row.ends_with("2.4K tokens"));
++        assert_eq!(
++            app.agent_tree_update_delay(Instant::now()),
++            Some(Duration::from_secs(1))
++        );
++
++        app.enqueue_thread_notification(
++            review,
++            ServerNotification::ThreadStatusChanged(ThreadStatusChangedNotification {
++                thread_id: review.to_string(),
++                status: ThreadStatus::Active {
++                    active_flags: vec![ThreadActiveFlag::WaitingOnUserInput],
++                },
++            }),
++        )
++        .await?;
++        assert!(
++            app.agent_tree(view)[1]
++                .1
++                .to_string()
++                .contains("awaiting input")
++        );
++
++        let finish = |status| {
++            ServerNotification::TurnCompleted(TurnCompletedNotification {
++                thread_id: review.to_string(),
++                turn: turn(status),
++            })
++        };
++        app.enqueue_thread_notification(review, finish(TurnStatus::Completed))
++            .await?;
++        let rows = app.agent_tree(view);
++        assert_eq!(
++            rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
++            [Some(main), Some(detail), None]
++        );
++        assert_eq!(rows.last().unwrap().1.to_string(), FINISHED_AGENTS_HINT);
++        assert!(
++            app.threads.agent_navigation
++                .visible_threads()
++                .iter()
++                .any(|(id, _)| *id == review)
++        );
++
++        app.bind_thread_view(Some(review));
++        assert_eq!(app.agent_tree(view)[1].0, Some(review));
++        app.bind_thread_view(Some(main));
++        app.enqueue_thread_notification(review, started()).await?;
++        app.enqueue_thread_notification(review, finish(TurnStatus::Failed))
++            .await?;
++        let rows = app.agent_tree(view);
++        assert!(rows[1].1.to_string().contains("failed"));
++        let now = Instant::now();
++        assert!(app.agent_tree_update_delay(now).is_some());
++        app.threads.agent_navigation
++            .tree_activity
++            .get_mut(&review)
++            .unwrap()
++            .finished = Some((TurnStatus::Failed, now - COMPLETION_GRACE));
++        let rows = app.agent_tree(view);
++        assert_eq!(
++            rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
++            [Some(main), Some(detail)]
++        );
++        // This child was restored from metadata, without an attached turn stream.
++        let status_changed = |status| {
++            ServerNotification::ThreadStatusChanged(ThreadStatusChangedNotification {
++                thread_id: detail.to_string(),
++                status,
++            })
++        };
++        app.enqueue_thread_notification(detail, status_changed(ThreadStatus::Idle))
++            .await?;
++        assert!(app.agent_tree(view).is_empty());
++        app.enqueue_thread_notification(
++            detail,
++            status_changed(ThreadStatus::Active {
++                active_flags: vec![],
++            }),
++        )
++        .await?;
++        assert_eq!(app.agent_tree(view)[1].0, Some(detail));
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn agent_tree_counts_a_child_announced_by_a_background_parent()
++    -> color_eyre::eyre::Result<()> {
++        use codex_app_server_protocol::ItemStartedNotification;
++        use codex_app_server_protocol::ServerNotification;
++        use codex_app_server_protocol::SubAgentActivityKind;
++        use codex_app_server_protocol::ThreadItemPayload;
++
++        let mut app = crate::app::test_support::make_test_app().await;
++        let main = ThreadId::new();
++        let review = ThreadId::new();
++        let detail = ThreadId::new();
++        app.primary_thread_id = Some(main);
++        app.bind_thread_view(Some(main));
++        app.threads.agent_navigation.upsert(review, None, None, false);
++        app.threads.agent_navigation.mark_running(review);
++        app.threads.agent_navigation
++            .set_agent_path(review, Some("/root/review".into()));
++        let view = Rect::new(0, 0, 40, 24);
++        assert_eq!(app.agent_tree(view)[1].1.to_string(), "○ review");
++
++        app.enqueue_thread_notification(
++            review,
++            ServerNotification::ItemStarted(ItemStartedNotification::new(
++                review.to_string(),
++                "review-turn".into(),
++                ThreadItemPayload::SubAgentActivity {
++                    id: "spawn-detail".into(),
++                    kind: SubAgentActivityKind::Started,
++                    agent_thread_id: detail.to_string(),
++                    agent_path: "/root/review/detail".into(),
++                    model: None,
++                    reasoning_effort: None,
++                },
++                /*started_at_ms*/ 0,
++            )),
++        )
++        .await?;
++        let tree = app.agent_tree(view);
++        assert_eq!(tree.len(), 2);
++        assert!(tree[1].1.to_string().starts_with("○ review (+1)"));
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn agent_tree_shows_peers_children_and_collapsed_descendant_counts() {
++        let mut app = crate::app::test_support::make_test_app().await;
++        let main = ThreadId::new();
++        let review = ThreadId::new();
++        let check = ThreadId::new();
++        let fix = ThreadId::new();
++        let scan = ThreadId::new();
++        let validate = ThreadId::new();
++        let audit = ThreadId::new();
++        app.primary_thread_id = Some(main);
++        app.bind_thread_view(Some(main));
++        let view = Rect::new(0, 0, 40, 24);
++        assert!(app.agent_tree(view).is_empty());
++        for (id, path) in [
++            (review, "/root/review"),
++            (check, "/root/check"),
++            (fix, "/root/review/修正"),
++            (scan, "/root/review/scan"),
++            (validate, "/root/review/修正/validate"),
++            (audit, "/root/check/audit"),
++        ] {
++            app.threads.agent_navigation.upsert(id, None, None, false);
++            app.threads.agent_navigation.mark_running(id);
++            app.threads.agent_navigation.set_agent_path(id, Some(path.into()));
++        }
++        app.threads.agent_navigation.set_parent(check, Some(main));
++        app.threads.agent_navigation.mark_running(review);
++        let labels = |app: &App| {
++            app.agent_tree(view)
++                .iter()
++                .map(|(id, line)| (*id, line.to_string()))
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(
++            labels(&app),
++            [
++                (Some(main), "● main".into()),
++                (Some(review), "○ review (+3)".into()),
++                (Some(check), "○ check (+1)".into()),
++            ]
++        );
++        app.bind_thread_view(Some(review));
++        assert_eq!(
++            labels(&app),
++            [
++                (Some(main), "○ main".into()),
++                (Some(review), "● review".into()),
++                (Some(fix), "├─ ○ 修正 (+1)".into()),
++                (Some(scan), "└─ ○ scan".into()),
++                (Some(check), "○ check (+1)".into()),
++            ]
++        );
++        app.bind_thread_view(Some(fix));
++        assert_eq!(
++            labels(&app),
++            [
++                (Some(main), "○ main".into()),
++                (Some(review), "○ review".into()),
++                (Some(fix), "├─ ● 修正".into()),
++                (Some(validate), "  └─ ○ validate".into()),
++                (Some(scan), "└─ ○ scan".into()),
++            ]
++        );
++        let short = app.agent_tree(Rect { height: 6, ..view });
++        assert_eq!(
++            short.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
++            [Some(main), Some(fix), None]
++        );
++
++        let rows = app.agent_tree(view);
++        let conversation = Rect { height: 19, ..view };
++        let mut buffer = Buffer::empty(view);
++        let pointer = Position::new(10, 22);
++        app.conversation_frame.agent_tree = paint(&rows, conversation, Some(pointer), &mut buffer);
++        assert_eq!(app.agent_tree_target(Some(pointer)), Some(validate));
++        assert_eq!(
++            app.agent_tree_target(Some(Position::new(1, 19))),
++            Some(main)
++        );
++        assert_eq!(app.agent_tree_target(Some(Position::new(28, 22))), None);
++        let hovered = buffer[pointer].clone();
++        let marker = &buffer[(1, 20)];
++        let name = &buffer[(3, 20)];
++        assert_eq!(marker.symbol(), "○");
++        assert_eq!(marker.fg, name.fg);
++        assert_eq!(marker.modifier, name.modifier);
++        assert!(!marker.modifier.contains(Modifier::BOLD));
++        assert_ne!(marker.fg, Color::Green);
++        let selected = &buffer[(4, 21)];
++        assert_eq!(selected.symbol(), "●");
++        assert!(selected.modifier.contains(Modifier::BOLD));
++        assert!(marker.fg != selected.fg || marker.modifier.contains(Modifier::DIM));
++        buffer.reset();
++        paint(&rows, conversation, None, &mut buffer);
++        assert!(buffer[pointer].bg != hovered.bg || buffer[pointer].modifier != hovered.modifier);
++
++        app.primary_thread_id = Some(ThreadId::new());
++        assert_eq!(app.agent_tree_target(Some(pointer)), None);
++    }
++}
 diff --git a/codex-rs/tui/src/app/app_server_events.rs b/codex-rs/tui/src/app/app_server_events.rs
-index 997c85b..5c74fbe 100644
+index 90da4fc31c91c9e9e27e70934fabf528288e9417..80efd2561eef8b5d1f9485164e45785586ca9b92 100644
 --- a/codex-rs/tui/src/app/app_server_events.rs
 +++ b/codex-rs/tui/src/app/app_server_events.rs
-@@ -258,9 +258,19 @@ impl App {
-         }
- 
+@@ -477,9 +477,19 @@ impl App {
+
+         self.observe_sidebar_agent_event(&notification);
          if let ServerNotification::ThreadStatusChanged(status) = &notification {
 +            self.chat_widget
 +                .set_status_line_agent_status(&status.thread_id, &status.status);
              let _ = self.dynamic_tool_status_updates.send(status.clone());
          }
- 
+
 +        if let ServerNotification::TurnCompleted(completed) = &notification {
 +            self.chat_widget
 +                .set_status_line_agent_turn(&completed.thread_id, &completed.turn.status);
@@ -214,13 +1227,13 @@ index 997c85b..5c74fbe 100644
              && started.thread.ephemeral
              && matches!(
 diff --git a/codex-rs/tui/src/app/background_requests.rs b/codex-rs/tui/src/app/background_requests.rs
-index c9d4585..b6c77d6 100644
+index 673da9a5466b4cc37b9b9c8ab7f2046b016ed55f..387c436ea670e6bf4b90e3c1c02e715efb6ce3b6 100644
 --- a/codex-rs/tui/src/app/background_requests.rs
 +++ b/codex-rs/tui/src/app/background_requests.rs
-@@ -232,6 +232,23 @@ impl App {
+@@ -244,6 +244,23 @@ impl App {
          });
      }
- 
+
 +    pub(super) fn refresh_status_line_command(
 +        &mut self,
 +        request_id: u64,
@@ -242,9 +1255,10 @@ index c9d4585..b6c77d6 100644
          &mut self,
          app_server: &AppServerSession,
 diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+index ab5e97ce4781044a868b59bff7550b25738beb82..0d43e142c7023b5a216fc0dd7aa5c4a38331f395 100644
 --- a/codex-rs/tui/src/app/event_dispatch.rs
 +++ b/codex-rs/tui/src/app/event_dispatch.rs
-@@ -1089,6 +1089,12 @@
+@@ -1280,6 +1280,12 @@ impl App {
                      self.transcript_view.history = if self.scrollback_has_older_history { TranscriptHistoryState::Partial } else { TranscriptHistoryState::Complete };
                  }
                  self.finish_initial_history_replay_buffer(tui);
@@ -254,14 +1268,13 @@ diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event
 +                {
 +                    self.refresh_agent_picker_threads(app_server, root);
 +                }
-             }
-             AppEvent::ConsolidateAgentMessage {
-                 phase,
-@@ -2079,6 +2085,14 @@
-             }
+                 if self.pending_thread_switch_resets == 0
+                     && let Some(id) = self.current_displayed_thread_id()
+                 {
+@@ -2201,6 +2207,14 @@ impl App {
              AppEvent::RefreshStatusLineWorkspaceHeadline { request_id } => {
                  self.refresh_status_line_workspace_headline(app_server, request_id);
-+            }
+             }
 +            AppEvent::RefreshStatusLineCommand {
 +                request_id,
 +                config,
@@ -269,46 +1282,212 @@ diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event
 +                cwd,
 +            } => {
 +                self.refresh_status_line_command(request_id, config, payload, cwd);
-             }
++            }
              AppEvent::OpenThreadGoalMenu { thread_id } => {
                  self.open_thread_goal_menu(app_server, thread_id).await;
-@@ -3784,6 +3798,14 @@
-                 if self
-                     .chat_widget
-                     .set_status_line_workspace_headline(request_id, result)
-+                {
-+                    tui.frame_requester().schedule_frame();
-+                }
-+            }
+             }
+@@ -4184,6 +4198,14 @@ impl App {
+                     tui.frame_requester().schedule_frame();
+                 }
+             }
 +            AppEvent::StatusLineCommandUpdated { request_id, result } => {
 +                if self
 +                    .chat_widget
 +                    .set_status_line_command_output(request_id, result)
-                 {
-                     tui.frame_requester().schedule_frame();
++                {
++                    tui.frame_requester().schedule_frame();
++                }
++            }
+             AppEvent::StatusLineSetupCancelled => {
+                 self.chat_widget.cancel_status_line_setup();
+                 self.chat_widget.refresh_config_panel(/*notice*/ None);
+diff --git a/codex-rs/tui/src/app/link_hover.rs b/codex-rs/tui/src/app/link_hover.rs
+index 07be176080ee028cd0f44f6dc6549576898bf88c..376c777a07b8154208a412d992c46b4f05fe68ca 100644
+--- a/codex-rs/tui/src/app/link_hover.rs
++++ b/codex-rs/tui/src/app/link_hover.rs
+@@ -41,6 +41,7 @@ impl App {
+         let buffer = tui.terminal.previous_buffer();
+         if self.hovered_sidebar_target(previous_position)
+             != self.hovered_sidebar_target(current_position)
++            || self.agent_tree_target(previous_position) != self.agent_tree_target(current_position)
+             || [previous_position, current_position]
+                 .into_iter()
+                 .flatten()
+@@ -274,7 +275,10 @@ impl App {
+             && tui
+                 .link_hover
+                 .mouse
+-                .is_some_and(|mouse| self.transcript_link_at(mouse).is_some())
++                .is_some_and(|mouse| {
++                    self.transcript_link_at(mouse).is_some()
++                        || self.agent_tree_target(Some((mouse.column, mouse.row).into())).is_some()
++                })
+         {
+             PointerShape::Link
+         } else {
+diff --git a/codex-rs/tui/src/app/loaded_threads.rs b/codex-rs/tui/src/app/loaded_threads.rs
+index ae114f751abe3a406b77b498e8f8fc0fbfa9d61d..9315223cc2840f9dcdf5d50c699c4769b48e45a0 100644
+--- a/codex-rs/tui/src/app/loaded_threads.rs
++++ b/codex-rs/tui/src/app/loaded_threads.rs
+@@ -28,6 +28,7 @@ use std::collections::HashSet;
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub(crate) struct LoadedSubagentThread {
+     pub(crate) thread_id: ThreadId,
++    pub(crate) parent_thread_id: Option<ThreadId>,
+     pub(crate) agent_nickname: Option<String>,
+     pub(crate) agent_role: Option<String>,
+     pub(crate) agent_path: Option<String>,
+@@ -93,6 +94,7 @@ pub(crate) fn find_loaded_subagent_threads_for_primary(
+                     is_running: matches!(&thread.status, ThreadStatus::Active { .. }),
+                     is_closed: matches!(&thread.status, ThreadStatus::NotLoaded),
+                     thread_id,
++                    parent_thread_id: thread_spawn_parent_thread_id(&thread.source),
+                     agent_nickname: thread.agent_nickname,
+                     agent_role: thread.agent_role,
+                     agent_path: thread_spawn_agent_path(&thread.source),
+@@ -244,6 +246,7 @@ mod tests {
+                 LoadedSubagentThread {
+                     blocks_direct_input: false,
+                     thread_id: child_thread_id,
++                    parent_thread_id: Some(primary_thread_id),
+                     agent_nickname: Some("Scout".to_string()),
+                     agent_role: Some("explorer".to_string()),
+                     agent_path: None,
+@@ -253,6 +256,7 @@ mod tests {
+                 LoadedSubagentThread {
+                     blocks_direct_input: true,
+                     thread_id: grandchild_thread_id,
++                    parent_thread_id: Some(child_thread_id),
+                     agent_nickname: Some("Atlas".to_string()),
+                     agent_role: Some("worker".to_string()),
+                     agent_path: None,
+diff --git a/codex-rs/tui/src/app/owned_transcript.rs b/codex-rs/tui/src/app/owned_transcript.rs
+index 0b0805cad3aae9f48345be22c3baa756b7308a4d..872277937fba445711463e0a3f03ccd2af24d32d 100644
+--- a/codex-rs/tui/src/app/owned_transcript.rs
++++ b/codex-rs/tui/src/app/owned_transcript.rs
+@@ -51,6 +51,7 @@ pub(super) struct ConversationFrame {
+     pub(super) sidebar_input: Option<sidebar::SidebarInputState>,
+     pub(super) sidebar_targets: Vec<(SidebarTarget, Rect)>,
+     pub(super) close_buttons: [Rect; 2],
++    pub(super) agent_tree: Vec<(Rect, ThreadId)>,
+     /// A dialog can obscure neighboring content in the terminal's completed buffer.
+     behind_dialog: Option<ratatui::buffer::Buffer>,
+     caller_images: Vec<ImagePlacement>,
+@@ -403,6 +404,9 @@ impl App {
+                 .or(center.map(|_| content)),
+             &frames,
+         );
++        let tree = self.agent_tree(prepared.area);
++        prepared.area.height = prepared.area.height.saturating_sub(tree.len() as u16);
++        self.conversation_frame.agent_tree.clear();
+         self.conversation_frame.sidebar = layout;
+         self.conversation_frame.chat_strip = strip;
+         self.conversation_frame.restore_header = restore_header.map(|areas| areas[0]);
+@@ -479,6 +483,7 @@ impl App {
+         let sidebar_motion =
+             MotionMode::from_animations_enabled(self.local_settings.tui.animations);
+         let hover_mouse = self.hover_pointer(tui, tui.link_hover.mouse);
++        let agent_pointer = pointer.filter(|_| !self.transcript_view.is_select_mode());
+         // An input refresh opens a fresh terminal buffer. Carry the outer owner's
+         // completed cells through it when only the conversation is being redrawn.
+         let backdrop = caller_inset.map(|_| {
+@@ -529,6 +534,8 @@ impl App {
+                 tui_link_position.filter(|_| self.chat_widget.no_modal_or_popup_active());
+             self.transcript_view
+                 .paint_document_links(frame.buffer, link_pointer);
++            self.conversation_frame.agent_tree =
++                super::agent_tree::paint(&tree, prepared.area, agent_pointer, frame.buffer);
+             match &self.conversation_frame.sidebar {
+                 Some(sidebar::SidebarLayout::Chat(panes)) => {
+                     let watch_only = self.docked_agent().is_some_and(|(_, id)| {
+diff --git a/codex-rs/tui/src/app/session_lifecycle.rs b/codex-rs/tui/src/app/session_lifecycle.rs
+index 32895025caaa1b9def8f9865d7015518b29211d9..64844b929c70e4fe42acb8b0c82b68bdfd0d40d5 100644
+--- a/codex-rs/tui/src/app/session_lifecycle.rs
++++ b/codex-rs/tui/src/app/session_lifecycle.rs
+@@ -364,6 +364,7 @@ impl App {
+                 if is_parent_owned {
+                     self.threads.agent_navigation.mark_parent_owned(thread_id);
                  }
++                self.threads.agent_navigation.set_parent(thread_id, super::loaded_threads::thread_spawn_parent_thread_id(&thread.source));
+                 self.threads
+                     .agent_navigation
+                     .set_agent_path(thread_id, agent_path);
+@@ -2012,6 +2013,7 @@ impl App {
+                 thread.agent_role,
+                 is_closed,
+             );
++            self.threads.agent_navigation.set_parent(thread.thread_id, thread.parent_thread_id);
+             self.threads
+                 .agent_navigation
+                 .set_agent_path(thread.thread_id, agent_path);
 diff --git a/codex-rs/tui/src/app/side_pane.rs b/codex-rs/tui/src/app/side_pane.rs
-index fa8dbaa..f8039c8 100644
+index 602e4c067375d31e5a830cbbc6fc2d074206ad13..031f66929a28b2f3eabe180c298f0c4acfca5161 100644
 --- a/codex-rs/tui/src/app/side_pane.rs
 +++ b/codex-rs/tui/src/app/side_pane.rs
-@@ -452,12 +452,13 @@ impl SidePaneLayout {
-         let hint_rows = 1;
-         let composer_height = area.height.saturating_sub(hint_rows).min(3);
-         let available = area.height - composer_height;
-+        let status = companion.display.status_line.as_ref();
-         let footer = FooterLayout::new(
-             Some(composer_height_limit(area.height)),
-             hint_rows,
+@@ -564,6 +564,7 @@ impl SidePaneLayout {
              /*priority_hint_rows*/ hint_rows,
--        );
--        let status = companion.display.status_line.as_ref();
-+        )
-+        .for_status_content(status);
-         let status_line = StatusLine::default();
-         let wanted_status = status_line.height(status, area.width, footer.status_budget(available));
-         let footer = footer.allocate(available, wanted_status);
+         );
+         let status = widget.status_line_content().filter(|_| !watch_only);
++        let footer = footer.for_status_content(status);
+         let wanted_status = status.map_or(0, |status| {
+             status.height(footer.status_bounds(area.width, available))
+         });
+diff --git a/codex-rs/tui/src/app/thread_routing.rs b/codex-rs/tui/src/app/thread_routing.rs
+index 2ad3669dc4ad60fbe97e6668171a51f8258555f2..2489ac04f9f5f227b18dec2980ccb13bfe88bc76 100644
+--- a/codex-rs/tui/src/app/thread_routing.rs
++++ b/codex-rs/tui/src/app/thread_routing.rs
+@@ -1335,6 +1335,7 @@ impl App {
+             if started.thread.agent_nickname.is_some() {
+                 self.refresh_collab_history();
+             }
++            self.threads.agent_navigation.set_parent(thread_id, super::loaded_threads::thread_spawn_parent_thread_id(&started.thread.source));
+             self.threads.agent_navigation.set_agent_path(
+                 thread_id,
+                 crate::app_server_session::source_agent_path(&started.thread.source),
+@@ -1378,7 +1379,10 @@ impl App {
+             }
+             let previous_pending_status = guard.side_parent_pending_status();
+             let was_running = guard.active_turn_id().is_some();
++            let completed = matches!(&notification, ServerNotification::TurnCompleted(event) if guard.active_turn_id() == Some(event.turn.id.as_str()));
++            self.update_agent_tree_activity(thread_id, &notification, completed);
+             if !focused {
++                self.cache_collab_receiver_threads_for_notification(&notification);
+                 if self
+                     .background_voice
+                     .as_ref()
+@@ -1431,6 +1435,11 @@ impl App {
+         } else if turn_stopped {
+             self.threads.agent_navigation.mark_stopped(thread_id);
+         }
++        if (is_turn_started || is_thread_closed || turn_stopped)
++            && self.threads.agent_navigation.get(&thread_id).is_some()
++        {
++            self.chat_widget.request_redraw();
++        }
+
+         // Settings snapshots do not belong in the transcript queue: apply them in receive order.
+         if let Some(ServerNotification::ThreadSettingsUpdated(settings)) = notification.as_ref()
+@@ -1498,14 +1507,16 @@ impl App {
+         &mut self,
+         notification: &ServerNotification,
+     ) {
+-        if let Some(activity) =
+-            sub_agent_activity_item(notification).and_then(sub_agent_activity_display)
++        if let Some(item) = sub_agent_activity_item(notification)
++            && let Some(activity) = sub_agent_activity_display(item)
+         {
+             let thread_id = activity.thread_id;
+             self.threads
+                 .agent_navigation
+                 .record_sub_agent_activity(activity);
++            self.update_agent_tree_spawn_activity(thread_id, item);
+             self.sync_agent_picker_thread(thread_id);
++            self.chat_widget.request_redraw();
+             return;
+         }
+
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
-index f900fa5..9c10c50 100644
+index d2082dfe4804ff2f832f43257a1e27146fb3a3cc..7c99b08aa9b9e38238ecc5bc9fe67d87cc6d0f8f 100644
 --- a/codex-rs/tui/src/app_event.rs
 +++ b/codex-rs/tui/src/app_event.rs
 @@ -63,6 +63,7 @@ use crate::experimental_features::FeatureWriteResult;
@@ -319,10 +1498,10 @@ index f900fa5..9c10c50 100644
  use codex_features::Feature;
  use codex_plugin::PluginCapabilitySummary;
  use codex_protocol::config_types::CollaborationModeMask;
-@@ -980,6 +981,14 @@ pub(crate) enum AppEvent {
-         request_id: u64,
+@@ -1049,6 +1050,14 @@ pub(crate) enum AppEvent {
+         request_id: Uuid,
      },
- 
+
 +    /// Run the user-level command-backed status-line renderer.
 +    RefreshStatusLineCommand {
 +        request_id: u64,
@@ -333,9 +1512,9 @@ index f900fa5..9c10c50 100644
 +
      /// Commit settled asynchronous usage output after active-output barriers clear.
      CommitPendingUsageOutput,
- 
-@@ -1838,6 +1847,11 @@ pub(crate) enum AppEvent {
-         request_id: u64,
+
+@@ -1968,6 +1977,11 @@ pub(crate) enum AppEvent {
+         request_id: Uuid,
          result: Result<crate::workspace_messages::WorkspaceHeadlineFetchResult, String>,
      },
 +    /// Result of a command-backed status-line render.
@@ -346,42 +1525,26 @@ index f900fa5..9c10c50 100644
      /// Apply a user-confirmed status-line item ordering/selection.
      StatusLineSetup {
          items: Vec<StatusLineItem>,
-diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
-index 61d93ba..639eb39 100644
---- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
-+++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
-@@ -909,7 +909,10 @@ impl ChatComposer {
-             self.effort_ignition = Some(EffortIgnition::new(tier, style));
-             self.effort_animation_style = Some(style);
-             if let Some(previous) = self.status_surface_content(StatusLineFocus::Focused)
--                && !matches!(previous.as_ref(), FooterContent::Extension { .. })
-+                && !matches!(
-+                    previous.as_ref(),
-+                    FooterContent::Extension { .. } | FooterContent::CommandRows(_)
-+                )
-             {
-                 self.effort_status_line_transition = Some(EffortStatusLineTransition::new(
-                     tier,
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs b/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs
-index 1fe742e..e9d6a93 100644
+index 053bb6a744c33272a1a9c6b1c4cf25f4f5bfb672..00412e816f65a5d7fa68293af3e1a21ca3d4a2d1 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs
-@@ -40,6 +40,14 @@ impl FooterLayout {
+@@ -41,6 +41,14 @@ impl FooterLayout {
          }
      }
- 
-+    pub(crate) fn for_status_content(mut self, status: Option<&FooterContent>) -> Self {
-+        if matches!(status, Some(FooterContent::CommandRows(_))) {
+
++    pub(crate) fn for_status_content(mut self, status: Option<&StatusLine>) -> Self {
++        if status.is_some_and(StatusLine::is_command) {
 +            // The command has a 32-line cap; reserve one further row for hints.
 +            self.cap = 33;
 +        }
 +        self
 +    }
 +
-     pub(crate) fn status_budget(&self, available: u16) -> u16 {
-         self.cap.min(available).saturating_sub(self.reserved_hints)
+     pub(crate) fn status_bounds(&self, width: u16, available: u16) -> Size {
+         inset_footer_hint_area(Rect::new(0, 0, width, self.status_budget(available))).as_size()
      }
-@@ -295,7 +303,8 @@ impl ChatComposer {
+@@ -316,7 +324,8 @@ impl ChatComposer {
              workspace_height,
              self.footer_hint_height(width, options),
              /*priority_hint_rows*/ if find_active { 2 } else { 1 },
@@ -389,42 +1552,13 @@ index 1fe742e..e9d6a93 100644
 +        )
 +        .for_status_content(self.footer.status_line_value.as_ref());
          let wanted_status =
-             self.status_surface_height(width, footer.status_budget(available), options);
+             self.status_surface_height(footer.status_bounds(width, available), options);
          let basic = (footer.reserved_hints + wanted_status.min(1)).min(2);
-diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/status_surface.rs b/codex-rs/tui/src/bottom_pane/chat_composer/status_surface.rs
-index 4b85ae3..eee7711 100644
---- a/codex-rs/tui/src/bottom_pane/chat_composer/status_surface.rs
-+++ b/codex-rs/tui/src/bottom_pane/chat_composer/status_surface.rs
-@@ -12,7 +12,10 @@ impl ChatComposer {
-         if self.footer.status_line_value == status_line {
-             return false;
-         }
--        if matches!(status_line, Some(FooterContent::Extension { .. })) {
-+        if matches!(
-+            status_line,
-+            Some(FooterContent::Extension { .. } | FooterContent::CommandRows(_))
-+        ) {
-             self.effort_status_line_transition = None;
-         }
-         self.footer.status_layout = Default::default();
-@@ -74,8 +77,10 @@ impl ChatComposer {
-             return None;
-         }
-         let status = self.footer.status_line_value.as_ref();
--        if matches!(status, Some(FooterContent::Extension { .. }))
--            || self.footer.active_agent_label.is_none()
-+        if matches!(
-+            status,
-+            Some(FooterContent::Extension { .. } | FooterContent::CommandRows(_))
-+        ) || self.footer.active_agent_label.is_none()
-             || focus == StatusLineFocus::Unfocused
-         {
-             return status.map(Cow::Borrowed);
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/status_surface_tests.rs b/codex-rs/tui/src/bottom_pane/chat_composer/status_surface_tests.rs
-index 06d2d35..7a4f7f6 100644
+index 05fcd78b6ddf63e500f473bff4a6a1c4431c660d..623d81c745123f59e0d3581ed312047e4f5fdbb0 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer/status_surface_tests.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer/status_surface_tests.rs
-@@ -1215,3 +1215,39 @@ fn activity_shortcut_help_follows_runtime_binding() {
+@@ -1269,3 +1269,39 @@ fn activity_shortcut_help_follows_runtime_binding() {
      }
      insta::assert_snapshot!(snapshots.join("\n---\n"));
  }
@@ -438,7 +1572,7 @@ index 06d2d35..7a4f7f6 100644
 +            .collect(),
 +    )
 +    .unwrap();
-+    composer.set_status_line(Some(FooterContent::CommandRows(rows)));
++    composer.set_status_line(Some(rows.into()));
 +    for separate_status_line in [false, true] {
 +        let options = composer.resolve_render_options(ComposerRenderOptions {
 +            separate_status_line,
@@ -466,6 +1600,7 @@ index 06d2d35..7a4f7f6 100644
 +}
 diff --git a/codex-rs/tui/src/bottom_pane/command_status_rows.rs b/codex-rs/tui/src/bottom_pane/command_status_rows.rs
 new file mode 100644
+index 0000000000000000000000000000000000000000..e102bd8bb1d8e62391e71831081fa7916f04f329
 --- /dev/null
 +++ b/codex-rs/tui/src/bottom_pane/command_status_rows.rs
 @@ -0,0 +1,411 @@
@@ -878,134 +2013,13 @@ new file mode 100644
 +}
 +
 +#[cfg(test)]
-+#[path = "status_line_tests.rs"]
++#[path = "command_status_rows_tests.rs"]
 +mod tests;
-diff --git a/codex-rs/tui/src/bottom_pane/footer.rs b/codex-rs/tui/src/bottom_pane/footer.rs
-index 78b99f3..5cbcdfb 100644
---- a/codex-rs/tui/src/bottom_pane/footer.rs
-+++ b/codex-rs/tui/src/bottom_pane/footer.rs
-@@ -806,7 +806,9 @@ pub(crate) fn passive_footer_status_line(props: &FooterProps) -> Option<FooterCo
-         .filter(|_| props.status_line_enabled);
-     let mut line = match status {
-         Some(FooterContent::HyperlinkLine(line)) => line.as_ref().clone(),
--        Some(content @ FooterContent::Extension { .. }) => return Some(content.clone()),
-+        Some(content @ (FooterContent::Extension { .. } | FooterContent::CommandRows(_))) => {
-+            return Some(content.clone());
-+        }
-         None => HyperlinkLine::default(),
-     };
-     let suffix = passive_footer_suffix(props, status.is_some());
-diff --git a/codex-rs/tui/src/bottom_pane/footer/footer_content.rs b/codex-rs/tui/src/bottom_pane/footer/footer_content.rs
-index c4cdf30..9113376 100644
---- a/codex-rs/tui/src/bottom_pane/footer/footer_content.rs
-+++ b/codex-rs/tui/src/bottom_pane/footer/footer_content.rs
-@@ -22,6 +22,7 @@ pub(crate) enum StatusLineFocus {
- /// Owned status content displayed below the composer.
- #[derive(Clone, Debug, PartialEq)]
- pub(crate) enum FooterContent {
-+    CommandRows(crate::bottom_pane::CommandStatusRows),
-     HyperlinkLine(Box<HyperlinkLine>),
-     Extension { content: Arc<PreparedUiTree> },
- }
-@@ -38,6 +39,12 @@ impl FooterContent {
-     /// Natural display width in terminal cells.
-     pub(crate) fn width(&self) -> u16 {
-         let width = match self {
-+            Self::CommandRows(rows) => rows
-+                .layout(usize::from(u16::MAX))
-+                .iter()
-+                .map(Line::width)
-+                .max()
-+                .unwrap_or(0),
-             Self::HyperlinkLine(line) => line.width(),
-             Self::Extension { content } => return content.measure_natural().width,
-         };
-@@ -56,6 +63,11 @@ impl FooterContent {
-         focus: StatusLineFocus,
-     ) {
-         match self {
-+            Self::CommandRows(rows) => {
-+                for (row, line) in area.rows().zip(rows.layout(usize::from(area.width))) {
-+                    render_status_row(&HyperlinkLine::from(line), row, buf, focus, false);
-+                }
-+            }
-             Self::Extension { content } => {
-                 let plain_style =
-                     (focus == StatusLineFocus::Unfocused).then(|| Style::reset().dim());
-@@ -76,6 +88,7 @@ impl FooterContent {
- 
-     pub(crate) fn into_hyperlink_line(self) -> HyperlinkLine {
-         match self {
-+            Self::CommandRows(rows) => rows.to_line().into(),
-             Self::HyperlinkLine(line) => *line,
-             Self::Extension { content } => {
-                 with_syntax_theme(|theme| content.render_line(u16::MAX, theme))
-diff --git a/codex-rs/tui/src/bottom_pane/footer/footer_content_tests.rs b/codex-rs/tui/src/bottom_pane/footer/footer_content_tests.rs
-index 246465d..031be1b 100644
---- a/codex-rs/tui/src/bottom_pane/footer/footer_content_tests.rs
-+++ b/codex-rs/tui/src/bottom_pane/footer/footer_content_tests.rs
-@@ -92,3 +92,21 @@ fn prepared_tree_uses_its_natural_width_and_paints_only_the_footer_viewport() {
-     assert_eq!(buffer[(1, 4)].symbol(), osc8_hyperlink(url, "a"));
-     assert_eq!(buffer[(2, 4)].symbol(), "…");
- }
-+
-+#[test]
-+fn command_rows_preserve_styles_and_source_rows_when_wrapped() {
-+    use crate::bottom_pane::CommandStatusRows;
-+    use ratatui::style::{Color, Stylize};
-+    use ratatui::text::Line;
-+    let rows =
-+        CommandStatusRows::from_fixed_rows(vec![Line::from("abcdef".red()), Line::from("next")])
-+            .unwrap();
-+    let area = Rect::new(2, 1, 4, 4);
-+    let mut buf = Buffer::empty(area);
-+    FooterContent::CommandRows(rows).render(area, &mut buf);
-+    assert_eq!(buf[(2, 1)].symbol(), "a");
-+    assert_eq!(buf[(2, 2)].symbol(), "e");
-+    assert_eq!(buf[(2, 3)].symbol(), "n");
-+    assert_eq!(buf[(2, 2)].fg, Color::Red);
-+    assert_eq!(buf[(2, 4)].symbol(), " ");
-+}
-diff --git a/codex-rs/tui/src/bottom_pane/mod.rs b/codex-rs/tui/src/bottom_pane/mod.rs
-index 226dbee..7daed69 100644
---- a/codex-rs/tui/src/bottom_pane/mod.rs
-+++ b/codex-rs/tui/src/bottom_pane/mod.rs
-@@ -89,6 +89,7 @@ mod mcp_server_elicitation;
- mod multi_select_picker;
- pub(crate) use multi_select_picker::MultiSelectItem;
- pub(crate) use multi_select_picker::MultiSelectPicker;
-+mod command_status_rows;
- #[cfg(test)]
- #[path = "questions_tests.rs"]
- mod question_tests;
-@@ -199,6 +200,7 @@ use slash_commands::ServiceTierCommand;
- mod feedback_note_view;
- mod feedback_view;
- mod hooks_browser_view;
-+pub(crate) use command_status_rows::StatusLine as CommandStatusRows;
- pub(crate) use feedback_view::FeedbackAudience;
- pub(crate) use feedback_view::feedback_classification;
- pub(crate) use feedback_view::feedback_consent_params;
-diff --git a/codex-rs/tui/src/bottom_pane/status_line.rs b/codex-rs/tui/src/bottom_pane/status_line.rs
-index 07b9311..eb66985 100644
---- a/codex-rs/tui/src/bottom_pane/status_line.rs
-+++ b/codex-rs/tui/src/bottom_pane/status_line.rs
-@@ -44,6 +44,11 @@ impl StatusLine {
-             return 0;
-         }
-         match content {
-+            Some(FooterContent::CommandRows(rows)) => {
-+                rows.layout(usize::from(bounds.width))
-+                    .len()
-+                    .min(usize::from(bounds.height)) as u16
-+            }
-             Some(FooterContent::Extension { content }) => {
-                 if let Some((previous, height)) = self.measured_extension.get()
-                     && previous == bounds
-diff --git a/codex-rs/tui/src/bottom_pane/status_line_tests.rs b/codex-rs/tui/src/bottom_pane/status_line_tests.rs
+diff --git a/codex-rs/tui/src/bottom_pane/command_status_rows_tests.rs b/codex-rs/tui/src/bottom_pane/command_status_rows_tests.rs
 new file mode 100644
+index 0000000000000000000000000000000000000000..04fcff807fc7a0fa791a96ae1d1ebaecbed5ac97
 --- /dev/null
-+++ b/codex-rs/tui/src/bottom_pane/status_line_tests.rs
++++ b/codex-rs/tui/src/bottom_pane/command_status_rows_tests.rs
 @@ -0,0 +1,178 @@
 +use super::StatusLine;
 +use crate::style::secondary_text_style;
@@ -1185,19 +2199,107 @@ new file mode 100644
 +
 +    assert_eq!(status.layout(usize::MAX), expected);
 +}
+diff --git a/codex-rs/tui/src/bottom_pane/mod.rs b/codex-rs/tui/src/bottom_pane/mod.rs
+index 33698b6d66e2bdde9b9e91a59f7d7b2ddaa3b899..32561ba605d08fcb37053d0a3d032e89b778dbc7 100644
+--- a/codex-rs/tui/src/bottom_pane/mod.rs
++++ b/codex-rs/tui/src/bottom_pane/mod.rs
+@@ -92,6 +92,7 @@ mod mcp_server_elicitation;
+ mod multi_select_picker;
+ pub(crate) use multi_select_picker::MultiSelectItem;
+ pub(crate) use multi_select_picker::MultiSelectPicker;
++mod command_status_rows;
+ #[cfg(test)]
+ #[path = "questions_tests.rs"]
+ mod question_tests;
+@@ -204,6 +205,7 @@ use slash_commands::ServiceTierCommand;
+ mod feedback_note_view;
+ mod feedback_view;
+ mod hooks_browser_view;
++pub(crate) use command_status_rows::StatusLine as CommandStatusRows;
+ pub(crate) use feedback_view::FeedbackAudience;
+ pub(crate) use feedback_view::feedback_classification;
+ pub(crate) use feedback_view::feedback_consent_params;
+diff --git a/codex-rs/tui/src/bottom_pane/status_line.rs b/codex-rs/tui/src/bottom_pane/status_line.rs
+index 76109b748a55a6261a859ab61a422f461b0162d8..4dd25d13ff95e3ad4e7410ed92daa4fecc81a9ae 100644
+--- a/codex-rs/tui/src/bottom_pane/status_line.rs
++++ b/codex-rs/tui/src/bottom_pane/status_line.rs
+@@ -1,5 +1,6 @@
+ //! Measure and paint native and extension status lines within the caller's content rectangle.
+
++use super::CommandStatusRows;
+ use crate::line_truncation::truncate_line_with_ellipsis;
+ use crate::render::highlight::with_syntax_theme;
+ use crate::render::line_utils::line_to_static;
+@@ -33,6 +34,7 @@ pub(crate) struct StatusLine(StatusContent);
+
+ #[derive(Clone, Debug, PartialEq)]
+ enum StatusContent {
++    Command(CommandStatusRows),
+     Native(CachedLayout<Box<HyperlinkLine>, Option<Vec<HyperlinkLine>>>),
+     Extension(CachedLayout<Arc<PreparedUiTree>, u16>),
+ }
+@@ -82,6 +84,12 @@ impl<C: PartialEq, L> PartialEq for CachedLayout<C, L> {
+     }
+ }
+
++impl From<CommandStatusRows> for StatusLine {
++    fn from(rows: CommandStatusRows) -> Self {
++        Self(StatusContent::Command(rows))
++    }
++}
++
+ impl From<UiTree> for StatusLine {
+     fn from(tree: UiTree) -> Self {
+         Self(StatusContent::Extension(CachedLayout::new(Arc::new(
+@@ -109,10 +117,14 @@ impl From<&'static str> for StatusLine {
+ }
+
+ impl StatusLine {
++    pub(crate) fn is_command(&self) -> bool {
++        matches!(self.0, StatusContent::Command(_))
++    }
++
+     pub(crate) fn as_native(&self) -> Option<&HyperlinkLine> {
+         match &self.0 {
+             StatusContent::Native(native) => Some(&native.content),
+-            StatusContent::Extension(_) => None,
++            StatusContent::Command(_) | StatusContent::Extension(_) => None,
+         }
+     }
+
+@@ -122,6 +134,7 @@ impl StatusLine {
+             return 0;
+         }
+         match &self.0 {
++            StatusContent::Command(rows) => rows.layout(usize::from(bounds.width)).len().min(usize::from(bounds.height)) as u16,
+             StatusContent::Native(native) => wrapped_rows(native, bounds).map_or_else(
+                 || u16::from(native.content.width() > 0),
+                 |rows| rows.len().max(1).min(usize::from(bounds.height)) as u16,
+@@ -138,6 +151,11 @@ impl StatusLine {
+             return;
+         }
+         match &self.0 {
++            StatusContent::Command(rows) => {
++                for (row, line) in area.rows().zip(rows.layout(usize::from(area.width))) {
++                    render_status_row(&HyperlinkLine::from(line), row, buf, focus, false);
++                }
++            }
+             StatusContent::Native(native) => {
+                 let wrapped = wrapped_rows(native, area.as_size());
+                 let rows = wrapped
 diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
-index 9b2da49..44ba6ca 100644
+index f3fb239f590e58e8531229140f510fc03532bb75..ebe7e2c713c94e2cb1e446b016fb2b1ed20ccc7a 100644
 --- a/codex-rs/tui/src/chatwidget.rs
 +++ b/codex-rs/tui/src/chatwidget.rs
-@@ -398,6 +398,7 @@ use self::status_state::StatusIndicatorState;
+@@ -402,6 +402,7 @@ use self::status_state::StatusIndicatorState;
  use self::status_state::StatusState;
  use self::status_state::TerminalTitleStatusKind;
  mod status_controls;
 +pub(crate) mod status_line_command;
  mod status_surface_commands;
  mod status_surfaces;
- use self::status_surface_commands::StatusSurfaceOverrides;
-@@ -793,6 +794,8 @@ pub(crate) struct ChatWidget {
+ mod status_view;
+@@ -853,6 +854,8 @@ pub(crate) struct ChatWidget {
      status_line_workspace_headline_last_requested_at: Option<Instant>,
      // Set after the backend reports the workspace-message feature gate is disabled.
      status_line_workspace_messages_disabled: bool,
@@ -1206,7 +2308,7 @@ index 9b2da49..44ba6ca 100644
      // Cached backend-estimated cost and bounded refresh state for the current thread.
      thread_usage: thread_usage::ThreadUsageState,
      // Current thread-goal status shown in the status line when plan mode is inactive.
-@@ -1234,6 +1237,7 @@ impl ChatWidget {
+@@ -1271,6 +1274,7 @@ impl ChatWidget {
              self.refresh_terminal_title();
          }
          self.refresh_status_line_if_workspace_headline_due();
@@ -1215,11 +2317,11 @@ index 9b2da49..44ba6ca 100644
          self.refresh_terminal_program_status();
      }
 diff --git a/codex-rs/tui/src/chatwidget/constructor.rs b/codex-rs/tui/src/chatwidget/constructor.rs
-index aa61baf..8135a5e 100644
+index 2f80cfd093e2070bca389c2237c0eb13f8bc93b5..ab1fd739a36cffc0bb0a74c986666c1da7316f00 100644
 --- a/codex-rs/tui/src/chatwidget/constructor.rs
 +++ b/codex-rs/tui/src/chatwidget/constructor.rs
-@@ -297,6 +297,7 @@ impl ChatWidget {
-             next_status_line_workspace_headline_request_id: 0,
+@@ -383,6 +383,7 @@ impl ChatWidget {
+             status_line_workspace_headline_pending_request_id: None,
              status_line_workspace_headline_last_requested_at: None,
              status_line_workspace_messages_disabled: false,
 +            status_line_command: status_line_command::StatusLineCommandState::default(),
@@ -1227,10 +2329,10 @@ index aa61baf..8135a5e 100644
              current_goal_status_indicator: None,
              current_goal_status: None,
 diff --git a/codex-rs/tui/src/chatwidget/protocol.rs b/codex-rs/tui/src/chatwidget/protocol.rs
-index 3f1ea5a..7299d1e 100644
+index 6de1df22c5d6e9e5f21a484088df8bb21102bd68..6d31fb4cb826c99d9ea01f3a8b2a3165bfd79121 100644
 --- a/codex-rs/tui/src/chatwidget/protocol.rs
 +++ b/codex-rs/tui/src/chatwidget/protocol.rs
-@@ -584,6 +584,9 @@ impl ChatWidget {
+@@ -667,6 +667,9 @@ impl ChatWidget {
          notification: ItemStartedNotification,
          replay_kind: Option<ReplayKind>,
      ) {
@@ -1239,8 +2341,8 @@ index 3f1ea5a..7299d1e 100644
 +        }
          self.restore_realtime_transcripts_before_turn(&notification.turn_id);
          match notification.item.payload {
-             ThreadItemPayload::UserMessage { content, .. } if replay_kind.is_none() => {
-@@ -706,6 +709,9 @@ impl ChatWidget {
+             ThreadItemPayload::UserMessage {
+@@ -800,6 +803,9 @@ impl ChatWidget {
          notification: ItemCompletedNotification,
          replay_kind: Option<ReplayKind>,
      ) {
@@ -1251,10 +2353,10 @@ index 3f1ea5a..7299d1e 100644
          if replay_kind.is_none()
              && self.is_realtime_delegated_reasoning_turn(&notification.turn_id)
 diff --git a/codex-rs/tui/src/chatwidget/settings.rs b/codex-rs/tui/src/chatwidget/settings.rs
-index bc61ae5..0ad24b0 100644
+index 81203b73e61601501882616b53a2d776fb8553d3..0ac6299f3f1efb8cc054843d52f8f2e0d98db4d9 100644
 --- a/codex-rs/tui/src/chatwidget/settings.rs
 +++ b/codex-rs/tui/src/chatwidget/settings.rs
-@@ -680,7 +680,13 @@ impl ChatWidget {
+@@ -782,7 +782,13 @@ impl ChatWidget {
              None
          };
          self.current_goal_status_indicator = goal_indicator.clone();
@@ -1268,12 +2370,13 @@ index bc61ae5..0ad24b0 100644
 +        );
          self.bottom_pane.set_goal_status_indicator(goal_indicator);
      }
- 
+
 diff --git a/codex-rs/tui/src/chatwidget/status_line_command.rs b/codex-rs/tui/src/chatwidget/status_line_command.rs
 new file mode 100644
+index 0000000000000000000000000000000000000000..a29c6a2c92ce4a0020a51b7ab3ce8cad0470dfa7
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/status_line_command.rs
-@@ -0,0 +1,694 @@
+@@ -0,0 +1,690 @@
 +use super::*;
 +use codex_app_server_protocol::ThreadItem;
 +use codex_config::types::TuiStatusLineCommand;
@@ -1662,12 +2765,7 @@ new file mode 100644
 +    fn status_line_command_payload(&mut self) -> String {
 +        let usage = self.status_line_total_usage();
 +        let context_remaining = self.status_line_context_remaining_percent();
-+        let cwd = self
-+            .current_cwd
-+            .as_deref()
-+            .unwrap_or(self.config.cwd.as_path())
-+            .display()
-+            .to_string();
++        let cwd = self.current_cwd.inferred_native_path_string();
 +        let rate_limits = self
 +            .rate_limit_snapshots_by_limit_id
 +            .iter()
@@ -1801,8 +2899,9 @@ new file mode 100644
 +        self.status_line_command.last_payload = Some(payload.clone());
 +        let cwd = self
 +            .current_cwd
-+            .clone()
-+            .unwrap_or_else(|| self.config.cwd.to_path_buf());
++            .to_abs_path()
++            .map(|cwd| cwd.to_path_buf())
++            .unwrap_or_else(|_| self.config.cwd.to_path_buf());
 +        self.app_event_tx.send(AppEvent::RefreshStatusLineCommand {
 +            request_id,
 +            config,
@@ -1970,6 +3069,7 @@ new file mode 100644
 +mod tests;
 diff --git a/codex-rs/tui/src/chatwidget/status_line_command_tests.rs b/codex-rs/tui/src/chatwidget/status_line_command_tests.rs
 new file mode 100644
+index 0000000000000000000000000000000000000000..1f6d90ecc7221a077bba5d6a621e9226b924fb4c
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/status_line_command_tests.rs
 @@ -0,0 +1,427 @@
@@ -2401,29 +3501,29 @@ new file mode 100644
 +    );
 +}
 diff --git a/codex-rs/tui/src/chatwidget/status_surfaces.rs b/codex-rs/tui/src/chatwidget/status_surfaces.rs
-index df1c67b..6fd8032 100644
+index b8fe8a42c4906ad7d3cb1e82e56241ecb7d02790..94beb63a07b5c4a9592d36bfe379dab8745b3575 100644
 --- a/codex-rs/tui/src/chatwidget/status_surfaces.rs
 +++ b/codex-rs/tui/src/chatwidget/status_surfaces.rs
-@@ -4,6 +4,7 @@
- //! behavior easier to review without paging through the rest of `chatwidget.rs`.
- 
+@@ -5,6 +5,7 @@
+
  use super::*;
+ use crate::app_server_session::user_message_submission::same_cloud_speed;
 +use crate::bottom_pane::CommandStatusRows;
  use crate::bottom_pane::status_line_from_segments;
  use crate::branch_summary;
- use crate::chatwidget::limit_label_for_window;
-@@ -15,6 +16,7 @@ use crate::status::format_estimated_usd_micros;
+ use crate::branch_summary::PullRequestLookup;
+@@ -17,6 +18,7 @@ use crate::status::format_estimated_usd_micros;
  use crate::status::format_tokens_compact;
- use crate::status::thread_cost_micros;
  use crate::terminal_program_status::ProgramStatus;
+ use crate::thread_label::ThreadLabelStyle;
 +use codex_ansi_escape::ansi_escape_line;
- use codex_app_server_protocol::AskForApproval;
  use codex_config::ConfigLayerSource;
  use codex_config::os_host_name;
-@@ -202,13 +204,25 @@ impl ChatWidget {
-     }
- 
-     fn refresh_status_line_from_selections(&mut self, selections: &StatusSurfaceSelections) {
+ use codex_protocol::config_types::ServiceTier;
+@@ -212,13 +214,23 @@ impl ChatWidget {
+         if self.refresh_provider_footer() {
+             return;
+         }
 -        let enabled = !selections.status_line_items.is_empty();
 +        let command_status_line = self.status_line_command.output.as_ref().and_then(|lines| {
 +            CommandStatusRows::from_fixed_rows(
@@ -2436,18 +3536,16 @@ index df1c67b..6fd8032 100644
              self.set_status_line(/*status_line*/ None);
              return;
          }
- 
+
 +        if let Some(command_status_line) = command_status_line {
-+            self.set_status_line(Some(
-+                crate::bottom_pane::footer_content::FooterContent::CommandRows(command_status_line),
-+            ));
++            self.set_status_line(Some(command_status_line.into()));
 +            return;
 +        }
 +
          let mut segments = Vec::new();
          for item in &selections.status_line_items {
              if let Some(value) = self.status_line_value_for_item(*item) {
-@@ -298,6 +312,7 @@ impl ChatWidget {
+@@ -309,6 +321,7 @@ impl ChatWidget {
      pub(crate) fn refresh_status_surfaces(&mut self) {
          self.bottom_pane
              .set_luna_reserve_active(self.current_model() == LUNA_RESERVE_MODEL);
@@ -2456,1323 +3554,43 @@ index df1c67b..6fd8032 100644
          self.warn_invalid_status_line_items_once(&selections.invalid_status_line_items);
          self.warn_invalid_terminal_title_items_once(&selections.invalid_terminal_title_items);
 diff --git a/codex-rs/tui/src/chatwidget/turn_runtime.rs b/codex-rs/tui/src/chatwidget/turn_runtime.rs
-index d1acdfc..1fda936 100644
+index 51fc19c527dafb332302efa76a9ec9e338e9bc9d..23539e9cc1fde5179339925ad9627fb8d62d370e 100644
 --- a/codex-rs/tui/src/chatwidget/turn_runtime.rs
 +++ b/codex-rs/tui/src/chatwidget/turn_runtime.rs
-@@ -208,6 +208,7 @@ impl ChatWidget {
+@@ -211,6 +211,7 @@ impl ChatWidget {
          self.clear_safety_buffering();
          self.update_task_running_state();
-         self.running_commands.clear();
+         self.clear_turn_command_state();
 +        self.status_line_command.active_tools.clear();
-         self.suppressed_exec_calls.clear();
-         self.last_unified_wait = None;
-         self.unified_exec_wait_streak = None;
-@@ -380,6 +381,7 @@ impl ChatWidget {
+         if !from_replay {
+             let body = Notification::agent_turn_preview(&notification_response);
+             self.set_ambient_pet_notification(crate::pets::PetNotificationKind::Review, body);
+@@ -395,6 +396,7 @@ impl ChatWidget {
          };
          self.update_task_running_state();
-         self.running_commands.clear();
+         self.clear_turn_command_state();
 +        self.status_line_command.active_tools.clear();
-         self.suppressed_exec_calls.clear();
-         self.last_unified_wait = None;
-         self.unified_exec_wait_streak = None;
-diff --git a/codex-rs/tui/src/local_settings.rs b/codex-rs/tui/src/local_settings.rs
-index 0d8477b..6eef9d6 100644
---- a/codex-rs/tui/src/local_settings.rs
-+++ b/codex-rs/tui/src/local_settings.rs
-@@ -85,6 +85,7 @@ impl LocalSettings {
-                 right_click_paste: config.tui_right_click_paste,
-                 alternate_screen: config.tui_alternate_screen,
-                 status_line: config.tui_status_line.clone(),
-+                status_line_command: config.tui_status_line_command.clone(),
-                 status_line_use_colors: config.tui_status_line_use_colors,
-                 terminal_title: config.tui_terminal_title.clone(),
-                 theme: config.tui_theme.clone(),
-diff --git a/codex-rs/tui/src/status/rate_limits.rs b/codex-rs/tui/src/status/rate_limits.rs
-index c22868b..ef4baa7 100644
---- a/codex-rs/tui/src/status/rate_limits.rs
-+++ b/codex-rs/tui/src/status/rate_limits.rs
-@@ -72,6 +72,8 @@ pub(crate) struct RateLimitWindowDisplay {
-     pub used_percent: f64,
-     /// Human-readable local reset time.
-     pub resets_at: Option<String>,
-+    /// Reset time as Unix seconds.
-+    pub resets_at_unix: Option<i64>,
-     /// Window length in minutes when provided by the server.
-     pub window_minutes: Option<i64>,
- }
-@@ -92,6 +94,7 @@ impl RateLimitWindowDisplay {
-         Self {
-             used_percent: f64::from(window.used_percent),
-             resets_at,
-+            resets_at_unix: window.resets_at,
-             window_minutes: window.window_duration_mins,
-         }
+         self.adaptive_chunking.reset();
+         self.stream_controller = None;
+         self.plan_stream_controller = None;
+diff --git a/codex-rs/utils/cli/src/legacy_fields.rs b/codex-rs/utils/cli/src/legacy_fields.rs
+index 4a6d5cc42794611d38e36215492d355390c52446..f7cbac8c29a228de201ceddf20b2a39d36f588ac 100644
+--- a/codex-rs/utils/cli/src/legacy_fields.rs
++++ b/codex-rs/utils/cli/src/legacy_fields.rs
+@@ -311,7 +311,7 @@ pub(super) fn fields(path: &str) -> &'static str {
+             keymap model_availability_nux mouse_scroll_speed notification_condition notification_method
+             notifications pet pet_anchor presets question_esc_back raw_output_mode rendering resume_cwd
+             right_click_paste screen_reader_detection_done session_picker_view show_server_version_notice
+-            show_tooltips sidebar_width_percent status_line status_line_provider status_line_use_colors
++            show_tooltips sidebar_width_percent status_line status_line_command status_line_provider status_line_use_colors
+             terminal_resize_reflow_max_rows terminal_title theme vim_mode_default whimsy",
+         "tui.effects" => "effort progress shimmer starfield title welcome",
+         "tui.keymap" => "agents approval chat composer editor global list pager vim_normal vim_operator vim_search
+@@ -349,6 +349,7 @@ pub(super) fn fields(path: &str) -> &'static str {
+         "tui.keymap.vim_text_object" => "backtick big_word braces brackets cancel double_quote parentheses single_quote word",
+         "tui.presets.*" => "input label",
+         "tui.rendering" => "lists math mermaid tables",
++        "tui.status_line_command" => "command refresh_interval_ms timeout_ms max_lines",
+         "tui.status_line_provider" => "server tool",
+         _ => "",
      }
-@@ -460,6 +463,7 @@ mod tests {
-         RateLimitWindowDisplay {
-             used_percent,
-             resets_at: Some("soon".to_string()),
-+            resets_at_unix: None,
-             window_minutes: Some(300),
-         }
-     }
-@@ -522,11 +526,13 @@ mod tests {
-             primary: Some(RateLimitWindowDisplay {
-                 used_percent: 20.0,
-                 resets_at: Some("soon".to_string()),
-+                resets_at_unix: None,
-                 window_minutes: Some(60),
-             }),
-             secondary: Some(RateLimitWindowDisplay {
-                 used_percent: 40.0,
-                 resets_at: Some("later".to_string()),
-+                resets_at_unix: None,
-                 window_minutes: Some(2 * 60),
-             }),
-             credits: None,
-diff --git a/codex-rs/tui/src/status/tests.rs b/codex-rs/tui/src/status/tests.rs
-index c51f429..6786966 100644
---- a/codex-rs/tui/src/status/tests.rs
-+++ b/codex-rs/tui/src/status/tests.rs
-@@ -70,6 +70,7 @@ fn stale_monthly_limit_marks_fresh_rolling_snapshot_stale() {
-         primary: Some(RateLimitWindowDisplay {
-             used_percent: 20.0,
-             resets_at: Some("soon".to_string()),
-+            resets_at_unix: None,
-             window_minutes: Some(300),
-         }),
-         secondary: None,
-@@ -1901,11 +1902,13 @@ async fn transcript_overlay_remeasures_status_after_rate_limit_refresh() {
-             primary: Some(RateLimitWindowDisplay {
-                 used_percent: 45.0,
-                 resets_at: Some("soon".to_string()),
-+                resets_at_unix: None,
-                 window_minutes: Some(300),
-             }),
-             secondary: Some(RateLimitWindowDisplay {
-                 used_percent: 30.0,
-                 resets_at: Some("later".to_string()),
-+                resets_at_unix: None,
-                 window_minutes: Some(10_080),
-             }),
-             credits: None,
-diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
---- a/codex-rs/tui/src/app.rs
-+++ b/codex-rs/tui/src/app.rs
-@@ -202,6 +202,7 @@
- mod agent_navigation;
- mod agent_picker;
- mod agent_status_feed;
-+mod agent_tree;
- #[cfg(any(unix, windows))]
- mod agents_overview;
- mod agents_overview_actions;
-@@ -890,7 +891,8 @@
-         tui.link_hover.observe(&event);
-         let current = tui.link_hover.position();
-         if previous != current
--            && self.hovered_sidebar_target(previous) != self.hovered_sidebar_target(current)
-+            && (self.hovered_sidebar_target(previous) != self.hovered_sidebar_target(current)
-+                || self.agent_tree_target(previous) != self.agent_tree_target(current))
-         {
-             tui.frame_requester().schedule_frame();
-         }
-@@ -1081,6 +1083,21 @@
-             return Ok(AppRunControl::Continue);
-         }
-         if Box::pin(self.handle_sidebar_input(tui, app_server, &event)).await {
-+            return Ok(AppRunControl::Continue);
-+        }
-+        if let TuiEvent::Mouse(press) = &event
-+            && press.kind == MouseEventKind::Down(MouseButton::Left)
-+            && press.modifiers.is_empty()
-+            && tui.is_owned_screen()
-+            && let Some(thread_id) = self.agent_tree_target(Some((press.column, press.row).into()))
-+        {
-+            let painted_size = tui.terminal.last_known_screen_size;
-+            if tui.prepare_draw_size()? == painted_size {
-+                self.conversation_frame.agent_tree.clear();
-+                self.cancel_primed_browsing_for_event(&event);
-+                self.select_agent_thread(tui, app_server, thread_id).await?;
-+            }
-+            tui.frame_requester().schedule_frame();
-             return Ok(AppRunControl::Continue);
-         }
-         if let TuiEvent::Mouse(press) = &event
-@@ -1431,6 +1448,9 @@
-     fn render_chat_widget_frame(&mut self, tui: &mut tui::Tui, screen_size: Size) -> Result<Rect> {
-         self.chat_widget
-             .set_sparkle_terminal_focus(tui.is_terminal_focused());
-+        if let Some(delay) = self.agent_tree_update_delay(Instant::now()) {
-+            tui.frame_requester().schedule_frame_in(delay);
-+        }
-         if tui.is_owned_screen() {
-             return self.render_owned_transcript(tui, screen_size);
-         }
-@@ -1448,12 +1468,15 @@
-             &mut self.agents_overview.rendered_full_screen,
-             dashboard_visible,
-         );
-+        let tree = self.agent_tree(screen_size.into());
-+        let tree_height = tree.len() as u16;
-         // Full-height inline overlays scroll history off screen without a terminal resize.
-         // Rebuild it once when returning to a content-height chat viewport.
-         let restoring_inline_viewport = !tui.is_alt_screen_active()
-             && tui.terminal.viewport_area.height == screen_size.height
--            && self.with_chat_widget_frame(screen_size.width, |height, _| height)
--                < screen_size.height;
-+            && self.with_chat_widget_frame(screen_size.width, |height, _| {
-+                height.saturating_add(tree_height)
-+            }) < screen_size.height;
-         if !dashboard_visible && (dashboard_was_visible || restoring_inline_viewport) {
-             self.schedule_immediate_resize_reflow(tui);
-             self.maybe_run_resize_reflow(tui, screen_size)?;
-@@ -1463,12 +1486,16 @@
-             let desired_height = if dashboard_visible {
-                 screen_size.height
-             } else {
--                desired_height
-+                desired_height.saturating_add(tree_height)
-             };
-             let mut rendered_area = Rect::default();
-             tui.draw_with_resize_reflow(desired_height, screen_size, hud, |frame| {
--                let area = frame.area();
-+                let mut area = frame.area();
-                 rendered_area = area;
-+                if tree_height < area.height {
-+                    area.height -= tree_height;
-+                    agent_tree::paint(&tree, area, None, frame.buffer);
-+                }
-                 chat_widget.render(area, frame.buffer);
-                 if let Some(previews) = &self.chat_widget.composer_images {
-                     frame.image_placements = previews.placements.take();
-diff --git a/codex-rs/tui/src/app/agent_navigation.rs b/codex-rs/tui/src/app/agent_navigation.rs
---- a/codex-rs/tui/src/app/agent_navigation.rs
-+++ b/codex-rs/tui/src/app/agent_navigation.rs
-@@ -50,6 +50,8 @@
-     /// Spawned child threads whose instructions are owned by their parent agent.
-     parent_owned_threads: HashSet<ThreadId>,
-     picker_excluded_threads: HashSet<ThreadId>,
-+    parents: HashMap<ThreadId, ThreadId>,
-+    pub(super) tree_activity: HashMap<ThreadId, super::agent_tree::AgentTreeActivity>,
-     /// Inactive threads with an approval outstanding in their event store.
-     pub(super) pending_approvals: HashSet<ThreadId>,
-     /// Thread IDs in the currently rendered picker, so a refresh can restore its cursor by ID.
-@@ -236,6 +238,18 @@
-         }
-     }
-
-+    pub(super) fn set_parent(&mut self, child: ThreadId, parent: Option<ThreadId>) {
-+        if let Some(parent) = parent
-+            && child != parent
-+        {
-+            self.parents.insert(child, parent);
-+        }
-+    }
-+
-+    pub(super) fn parent(&self, child: ThreadId) -> Option<ThreadId> {
-+        self.parents.get(&child).copied()
-+    }
-+
-     pub(crate) fn set_agent_path(&mut self, thread_id: ThreadId, agent_path: Option<String>) {
-         if let Some(agent_path) = agent_path
-             && let Some(entry) = self.threads.get_mut(&thread_id)
-@@ -271,6 +285,8 @@
-         self.order.clear();
-         self.stopped_threads.clear();
-         self.parent_owned_threads.clear();
-+        self.parents.clear();
-+        self.tree_activity.clear();
-         self.picker_excluded_threads.clear();
-         self.pending_approvals.clear();
-         self.picker_row_ids.clear();
-@@ -287,6 +303,8 @@
-         self.order.retain(|candidate| *candidate != thread_id);
-         self.stopped_threads.remove(&thread_id);
-         self.parent_owned_threads.remove(&thread_id);
-+        self.parents.remove(&thread_id);
-+        self.tree_activity.remove(&thread_id);
-         self.picker_excluded_threads.remove(&thread_id);
-     }
-
-diff --git a/codex-rs/tui/src/app/agent_tree.rs b/codex-rs/tui/src/app/agent_tree.rs
-new file mode 100644
---- /dev/null
-+++ b/codex-rs/tui/src/app/agent_tree.rs
-@@ -0,0 +1,860 @@
-+use super::App;
-+use codex_app_server_protocol::ServerNotification;
-+use codex_app_server_protocol::SubAgentActivityKind;
-+use codex_app_server_protocol::ThreadActiveFlag;
-+use codex_app_server_protocol::ThreadItemPayload;
-+use codex_app_server_protocol::ThreadStatus;
-+use codex_app_server_protocol::TurnStatus;
-+use codex_protocol::ThreadId;
-+use codex_utils_elapsed::format_duration;
-+use ratatui::buffer::Buffer;
-+use ratatui::layout::Position;
-+use ratatui::layout::Rect;
-+use ratatui::style::Color;
-+use ratatui::style::Stylize;
-+use ratatui::text::Line;
-+use ratatui::text::Span;
-+use ratatui::widgets::Widget;
-+use std::collections::HashMap;
-+use std::collections::HashSet;
-+use std::time::Duration;
-+use std::time::Instant;
-+
-+const COMPLETION_GRACE: Duration = Duration::from_secs(30);
-+const FINISHED_AGENTS_HINT: &str = "/subagents to see finished agents";
-+
-+#[derive(Debug, Default)]
-+pub(super) struct AgentTreeActivity {
-+    started: Option<Instant>,
-+    finished: Option<(TurnStatus, Instant)>,
-+    summary: Option<String>,
-+    tokens: Option<i64>,
-+    waiting: Option<&'static str>,
-+}
-+
-+impl AgentTreeActivity {
-+    fn finish(&mut self, status: TurnStatus, now: Instant) -> bool {
-+        if status == TurnStatus::InProgress
-+            || self
-+                .finished
-+                .as_ref()
-+                .is_some_and(|(previous, _)| *previous == status)
-+        {
-+            return false;
-+        }
-+        self.finished = Some((status, now));
-+        self.waiting = None;
-+        true
-+    }
-+
-+    fn metrics(&self, now: Instant) -> String {
-+        let mut parts = Vec::new();
-+        if let Some(waiting) = self.waiting {
-+            parts.push(waiting.into());
-+        }
-+        if let Some((status, _)) = &self.finished {
-+            match status {
-+                TurnStatus::Failed => parts.push("failed".into()),
-+                TurnStatus::Interrupted => parts.push("stopped".into()),
-+                _ => {}
-+            }
-+        }
-+        if let Some(started) = self.started {
-+            let end = self.finished.as_ref().map_or(now, |(_, ended)| *ended);
-+            parts.push(format_duration(end.saturating_duration_since(started)));
-+        }
-+        if let Some(tokens) = self.tokens.filter(|tokens| *tokens > 0) {
-+            parts.push(format!(
-+                "{} tokens",
-+                crate::status::format_tokens_compact(tokens)
-+            ));
-+        }
-+        parts.join(" · ")
-+    }
-+}
-+
-+impl App {
-+    pub(super) fn update_agent_tree_activity(
-+        &mut self,
-+        id: ThreadId,
-+        notification: &ServerNotification,
-+        turn_stopped: bool,
-+    ) {
-+        if self.primary_thread_id == Some(id) || self.side_threads.contains_key(&id) {
-+            return;
-+        }
-+        let Some(entry) = self.agent_navigation.get(&id) else {
-+            return;
-+        };
-+        let running = entry.is_running;
-+        let now = Instant::now();
-+        let liveness_changed = if let ServerNotification::ThreadStatusChanged(event) = notification
-+        {
-+            // A newly attached TUI can see status notifications before it watches a child turn.
-+            let reported_running = matches!(event.status, ThreadStatus::Active { .. });
-+            if running != reported_running {
-+                if reported_running {
-+                    self.agent_navigation.mark_running(id);
-+                } else {
-+                    self.agent_navigation.mark_stopped(id);
-+                }
-+                self.agent_navigation
-+                    .get(&id)
-+                    .is_some_and(|entry| entry.is_running != running)
-+            } else {
-+                false
-+            }
-+        } else {
-+            false
-+        };
-+        let state = self.agent_navigation.tree_activity.entry(id).or_default();
-+        if liveness_changed && !running {
-+            state.started = Some(now);
-+            state.finished = None;
-+            state.summary = None;
-+            state.waiting = None;
-+        }
-+        let redraw = match notification {
-+            ServerNotification::TurnStarted(event) => {
-+                state.started = Some(
-+                    event
-+                        .turn
-+                        .started_at
-+                        .and_then(|started| chrono::Utc::now().timestamp().checked_sub(started))
-+                        .and_then(|seconds| u64::try_from(seconds).ok())
-+                        .and_then(|seconds| now.checked_sub(Duration::from_secs(seconds)))
-+                        .unwrap_or(now),
-+                );
-+                state.finished = None;
-+                state.summary = None;
-+                state.waiting = None;
-+                true
-+            }
-+            ServerNotification::TurnCompleted(event) if turn_stopped => {
-+                state.finish(event.turn.status.clone(), now)
-+            }
-+            ServerNotification::ThreadStatusChanged(event) => {
-+                if matches!(event.status, ThreadStatus::SystemError)
-+                    && running
-+                    && state.finished.is_none()
-+                {
-+                    state.finish(TurnStatus::Failed, now)
-+                } else {
-+                    let waiting = match &event.status {
-+                        ThreadStatus::Active { active_flags }
-+                            if active_flags.contains(&ThreadActiveFlag::WaitingOnApproval) =>
-+                        {
-+                            Some("awaiting approval")
-+                        }
-+                        ThreadStatus::Active { active_flags }
-+                            if active_flags.contains(&ThreadActiveFlag::WaitingOnUserInput) =>
-+                        {
-+                            Some("awaiting input")
-+                        }
-+                        _ => None,
-+                    };
-+                    let changed = state.waiting != waiting;
-+                    state.waiting = waiting;
-+                    changed
-+                }
-+            }
-+            ServerNotification::ThreadTokenUsageUpdated(event) => {
-+                let tokens = Some(event.token_usage.total.total_tokens);
-+                let changed = state.tokens != tokens;
-+                state.tokens = tokens;
-+                changed
-+            }
-+            ServerNotification::ItemStarted(event) => {
-+                Self::update_agent_tree_summary(state, &event.item.payload)
-+            }
-+            ServerNotification::ItemCompleted(event) => {
-+                Self::update_agent_tree_summary(state, &event.item.payload)
-+            }
-+            _ => false,
-+        };
-+        if redraw || liveness_changed {
-+            self.chat_widget.request_redraw();
-+        }
-+    }
-+
-+    fn update_agent_tree_summary(state: &mut AgentTreeActivity, item: &ThreadItemPayload) -> bool {
-+        let summary = match item {
-+            ThreadItemPayload::CommandExecution { .. } => Some("Shell command".into()),
-+            _ => super::agent_status_feed::activity_summary(item),
-+        };
-+        let Some(summary) = summary else {
-+            return false;
-+        };
-+        let summary = summary.replace(char::is_control, " ");
-+        if state.summary.as_deref() == Some(summary.as_str()) {
-+            return false;
-+        }
-+        state.summary = Some(summary);
-+        true
-+    }
-+
-+    pub(super) fn update_agent_tree_spawn_activity(
-+        &mut self,
-+        id: ThreadId,
-+        item: &ThreadItemPayload,
-+    ) {
-+        let ThreadItemPayload::SubAgentActivity { kind, .. } = item else {
-+            return;
-+        };
-+        let running = self
-+            .agent_navigation
-+            .get(&id)
-+            .is_some_and(|entry| entry.is_running);
-+        let now = Instant::now();
-+        let state = self.agent_navigation.tree_activity.entry(id).or_default();
-+        match kind {
-+            SubAgentActivityKind::Started if running => {
-+                state.started.get_or_insert(now);
-+            }
-+            SubAgentActivityKind::Completed if state.finished.is_none() => {
-+                state.finish(TurnStatus::Completed, now);
-+            }
-+            SubAgentActivityKind::Interrupted if state.finished.is_none() => {
-+                state.finish(TurnStatus::Interrupted, now);
-+            }
-+            _ => {}
-+        }
-+    }
-+
-+    pub(super) fn agent_tree_update_delay(&self, now: Instant) -> Option<Duration> {
-+        if self.overlay.is_some() || !self.chat_widget.no_modal_or_popup_active() {
-+            return None;
-+        }
-+        let navigation = &self.agent_navigation;
-+        navigation
-+            .tree_activity
-+            .iter()
-+            .filter_map(|(id, state)| {
-+                if let Some((_, ended)) = state.finished.as_ref() {
-+                    let expires = *ended + COMPLETION_GRACE;
-+                    return (expires > now).then(|| expires - now);
-+                }
-+                navigation
-+                    .get(id)
-+                    .is_some_and(|entry| entry.is_running && !entry.is_closed)
-+                    .then_some(Duration::from_secs(1))
-+            })
-+            .min()
-+    }
-+
-+    pub(super) fn agent_tree(&self, area: Rect) -> Vec<(Option<ThreadId>, Line<'static>)> {
-+        let Some(main) = self.primary_thread_id else {
-+            return Vec::new();
-+        };
-+        if area.width < 8
-+            || area.height < 6
-+            || self.overlay.is_some()
-+            || !self.chat_widget.no_modal_or_popup_active()
-+        {
-+            return Vec::new();
-+        }
-+
-+        let navigation = &self.agent_navigation;
-+        let current = self.current_displayed_thread_id();
-+        let agents: Vec<_> = navigation
-+            .visible_threads()
-+            .into_iter()
-+            .filter(|(id, _)| *id != main && !self.side_threads.contains_key(id))
-+            .collect();
-+        let paths: HashMap<_, _> = agents
-+            .iter()
-+            .filter_map(|(id, entry)| Some((entry.agent_path.as_deref()?, *id)))
-+            .collect();
-+        let root_path = navigation
-+            .get(&main)
-+            .and_then(|entry| entry.agent_path.as_deref())
-+            .unwrap_or("/root");
-+
-+        let mut parents = HashMap::new();
-+        for &(id, entry) in &agents {
-+            let parent = navigation.parent(id).or_else(|| {
-+                // V2 activity can arrive before the thread metadata with its parent ID.
-+                let (path, _) = entry.agent_path.as_deref()?.rsplit_once('/')?;
-+                if path == root_path {
-+                    Some(main)
-+                } else {
-+                    paths.get(path).copied()
-+                }
-+            });
-+            if let Some(parent) = parent
-+                && parent != id
-+            {
-+                parents.insert(id, parent);
-+            }
-+        }
-+
-+        let mut path = vec![current.unwrap_or(main)];
-+        while *path.last().unwrap_or(&main) != main {
-+            let Some(parent) = parents.get(path.last().unwrap_or(&main)).copied() else {
-+                break;
-+            };
-+            if path.contains(&parent) {
-+                break;
-+            }
-+            path.push(parent);
-+        }
-+        if path.last() != Some(&main) {
-+            path = vec![main];
-+        }
-+        path.reverse();
-+
-+        let now = Instant::now();
-+        let visible: HashSet<_> = agents
-+            .iter()
-+            .filter(|(id, entry)| {
-+                let finished = navigation
-+                    .tree_activity
-+                    .get(id)
-+                    .and_then(|state| state.finished.as_ref());
-+                let active = finished.is_none() && entry.is_running && !entry.is_closed;
-+                let grace = finished.is_some_and(|(status, ended)| {
-+                    *status != TurnStatus::Completed
-+                        && now.saturating_duration_since(*ended) < COMPLETION_GRACE
-+                });
-+                active || grace || path.contains(id) || navigation.pending_approvals.contains(id)
-+            })
-+            .map(|(id, _)| *id)
-+            .collect();
-+        let mut children = HashMap::<ThreadId, Vec<ThreadId>>::new();
-+        for (id, _) in agents {
-+            if !visible.contains(&id) {
-+                continue;
-+            }
-+            // A running descendant remains reachable when its parent leaves the footer.
-+            let parent = std::iter::successors(parents.get(&id).copied(), |parent| {
-+                parents.get(parent).copied()
-+            })
-+            .take(parents.len())
-+            .find(|parent| *parent == main || visible.contains(parent));
-+            if let Some(parent) = parent {
-+                children.entry(parent).or_default().push(id);
-+            }
-+        }
-+        let hint = navigation.tree_activity.values().any(|state| {
-+            state.finished.as_ref().is_some_and(|(status, ended)| {
-+                *status == TurnStatus::Completed
-+                    && now.saturating_duration_since(*ended) < COMPLETION_GRACE
-+            })
-+        });
-+
-+        let width = usize::from(area.width - 2);
-+        let fit = |line, width| {
-+            crate::line_truncation::truncate_line_with_ellipsis_if_overflow(line, width)
-+        };
-+        let secondary = crate::style::secondary_text_style();
-+        let secondary = if secondary.fg == Some(Color::Reset) {
-+            secondary.dim()
-+        } else {
-+            secondary
-+        };
-+        let style_row = |line: Line<'static>, id| {
-+            let line = if current == Some(id) {
-+                line.bold()
-+            } else {
-+                line.style(secondary)
-+            };
-+            if navigation.pending_approvals.contains(&id)
-+                || navigation
-+                    .tree_activity
-+                    .get(&id)
-+                    .is_some_and(|state| state.waiting.is_some())
-+            {
-+                line.yellow()
-+            } else {
-+                line
-+            }
-+        };
-+        let hint_row = || {
-+            (
-+                None,
-+                fit(Line::raw(FINISHED_AGENTS_HINT), width).style(secondary),
-+            )
-+        };
-+        if !children.contains_key(&main) {
-+            return if hint { vec![hint_row()] } else { Vec::new() };
-+        }
-+        let row = |id, depth: usize, last, expanded| {
-+            let branch = if depth == 0 {
-+                ""
-+            } else if last {
-+                "└─ "
-+            } else {
-+                "├─ "
-+            };
-+            let indent = " ".repeat((depth.saturating_sub(1) * 2).min(width.saturating_sub(8)));
-+            let mark = if current == Some(id) { "●" } else { "○" };
-+            let count = if expanded {
-+                0
-+            } else {
-+                descendant_count(id, &children)
-+            };
-+            let suffix = if count > 0 {
-+                format!(" (+{count})")
-+            } else {
-+                String::new()
-+            };
-+            let mut line = Line::raw(format!(
-+                "{indent}{branch}{mark} {}",
-+                self.agent_tree_label(id)
-+            ));
-+            let state = navigation.tree_activity.get(&id);
-+            let metrics = state.map_or_else(String::new, |state| state.metrics(now));
-+            let metrics_width = Line::raw(metrics.as_str()).width();
-+            let show_metrics = metrics_width > 0 && metrics_width + suffix.len() + 10 <= width;
-+            let label_width = if show_metrics {
-+                width - metrics_width - 2
-+            } else {
-+                width
-+            };
-+            if suffix.len() + 1 < label_width {
-+                line = fit(line, label_width - suffix.len());
-+                if !suffix.is_empty() {
-+                    line.spans.push(Span::raw(suffix));
-+                }
-+            } else {
-+                line = fit(line, label_width);
-+            }
-+            if let Some(summary) = state.and_then(|state| state.summary.as_deref())
-+                && line.width() + 6 <= label_width
-+            {
-+                let summary = fit(
-+                    Line::raw(format!("  {summary}")),
-+                    label_width - line.width(),
-+                );
-+                line.spans.extend(summary.spans);
-+            }
-+            if show_metrics {
-+                let gap = width - metrics_width - line.width();
-+                line.spans
-+                    .push(Span::raw(format!("{}{metrics}", " ".repeat(gap))));
-+            }
-+            (Some(id), style_row(line, id))
-+        };
-+
-+        let root = if current == Some(main) {
-+            "● main"
-+        } else {
-+            "○ main"
-+        };
-+        let mut rows = vec![(Some(main), style_row(Line::raw(root), main))];
-+        let focused = path.pop().unwrap_or(main);
-+        let parent = path.last().copied().unwrap_or(main);
-+        let depth = path.len().saturating_sub(1);
-+        for (depth, ancestor) in path.into_iter().skip(1).enumerate() {
-+            rows.push(row(ancestor, depth, true, true));
-+        }
-+        let peers = children.get(&parent).map(Vec::as_slice).unwrap_or_default();
-+        for (index, &id) in peers.iter().enumerate() {
-+            let last = index + 1 == peers.len();
-+            rows.push(row(id, depth, last, id == focused));
-+            if id == focused
-+                && let Some(items) = children.get(&id)
-+            {
-+                for (index, &child) in items.iter().enumerate() {
-+                    rows.push(row(child, depth + 1, index + 1 == items.len(), false));
-+                }
-+            }
-+        }
-+
-+        let max_rows = usize::from((area.height / 3).max(3));
-+        if rows.len() > max_rows {
-+            let focused_index = rows
-+                .iter()
-+                .position(|(id, _)| *id == Some(focused))
-+                .unwrap_or(0);
-+            // Keep main and the focused row accessible in a short terminal.
-+            let skipped = focused_index.saturating_sub(max_rows - 2);
-+            rows.drain(1..1 + skipped);
-+            rows.truncate(max_rows - 1);
-+            rows.push((None, fit(Line::raw("… /subagents"), width).dim()));
-+        } else if hint && rows.len() < max_rows {
-+            rows.push(hint_row());
-+        }
-+        rows
-+    }
-+
-+    fn agent_tree_label(&self, id: ThreadId) -> String {
-+        self.agent_navigation
-+            .get(&id)
-+            .and_then(|entry| entry.agent_path.as_deref())
-+            .and_then(|path| path.rsplit_once('/').map(|(_, name)| name))
-+            .filter(|name| !name.is_empty())
-+            .map(str::to_owned)
-+            .unwrap_or_else(|| self.thread_label(id))
-+            .replace(char::is_control, " ")
-+    }
-+
-+    pub(super) fn agent_tree_target(&self, point: Option<Position>) -> Option<ThreadId> {
-+        let point = point?;
-+        let rows = &self.conversation_frame.agent_tree;
-+        let (_, main) = rows.first()?;
-+        if self.primary_thread_id != Some(*main)
-+            || self.overlay.is_some()
-+            || !self.chat_widget.no_modal_or_popup_active()
-+            || self.transcript_view.is_select_mode()
-+        {
-+            return None;
-+        }
-+        rows.iter()
-+            .find_map(|(area, id)| area.contains(point).then_some(*id))
-+    }
-+}
-+
-+fn descendant_count(id: ThreadId, children: &HashMap<ThreadId, Vec<ThreadId>>) -> usize {
-+    let mut pending = vec![id];
-+    let mut count = 0;
-+    while let Some(parent) = pending.pop() {
-+        if let Some(items) = children.get(&parent) {
-+            count += items.len();
-+            pending.extend_from_slice(items);
-+        }
-+    }
-+    count
-+}
-+
-+pub(super) fn paint(
-+    rows: &[(Option<ThreadId>, Line<'static>)],
-+    conversation: Rect,
-+    pointer: Option<Position>,
-+    buffer: &mut Buffer,
-+) -> Vec<(Rect, ThreadId)> {
-+    rows.iter()
-+        .enumerate()
-+        .filter_map(|(index, (thread, line))| {
-+            let area = Rect::new(
-+                conversation.x + 1,
-+                conversation.bottom() + index as u16,
-+                (line.width() as u16).min(conversation.width.saturating_sub(2)),
-+                1,
-+            );
-+            if thread.is_some() && pointer.is_some_and(|point| area.contains(point)) {
-+                line.clone()
-+                    .style(crate::style::hover_style(line.style))
-+                    .render(area, buffer);
-+            } else {
-+                line.render(area, buffer);
-+            }
-+            thread.map(|id| (area, id))
-+        })
-+        .collect()
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+    use ratatui::style::Modifier;
-+
-+    #[tokio::test]
-+    async fn background_events_update_metrics_and_retire_rows_without_closing_history()
-+    -> color_eyre::eyre::Result<()> {
-+        use codex_app_server_protocol::ItemStartedNotification;
-+        use codex_app_server_protocol::ThreadStatusChangedNotification;
-+        use codex_app_server_protocol::ThreadTokenUsage;
-+        use codex_app_server_protocol::ThreadTokenUsageUpdatedNotification;
-+        use codex_app_server_protocol::TokenUsageBreakdown;
-+        use codex_app_server_protocol::Turn;
-+        use codex_app_server_protocol::TurnCompletedNotification;
-+        use codex_app_server_protocol::TurnStartedNotification;
-+
-+        let mut app = crate::app::test_support::make_test_app().await;
-+        let (main, review, detail) = (ThreadId::new(), ThreadId::new(), ThreadId::new());
-+        app.primary_thread_id = Some(main);
-+        app.active_thread_id = Some(main);
-+        for (id, path) in [(review, "/root/review"), (detail, "/root/review/detail")] {
-+            app.agent_navigation.upsert(id, None, None, false);
-+            app.agent_navigation.set_agent_path(id, Some(path.into()));
-+            app.agent_navigation.mark_running(id);
-+        }
-+        let turn = |status| Turn {
-+            id: "review-turn".into(),
-+            root_turn_id: None,
-+            items: vec![],
-+            items_view: Default::default(),
-+            status,
-+            error: None,
-+            started_at: None,
-+            completed_at: None,
-+            duration_ms: None,
-+        };
-+        let started = || {
-+            ServerNotification::TurnStarted(TurnStartedNotification {
-+                thread_id: review.to_string(),
-+                turn: turn(TurnStatus::InProgress),
-+            })
-+        };
-+        app.enqueue_thread_notification(review, started()).await?;
-+        let usage = TokenUsageBreakdown {
-+            total_tokens: 2400,
-+            input_tokens: 2000,
-+            cached_input_tokens: 0,
-+            cache_write_input_tokens: 0,
-+            output_tokens: 400,
-+            reasoning_output_tokens: 0,
-+        };
-+        app.enqueue_thread_notification(
-+            review,
-+            ServerNotification::ThreadTokenUsageUpdated(ThreadTokenUsageUpdatedNotification {
-+                thread_id: review.to_string(),
-+                turn_id: "review-turn".into(),
-+                token_usage: ThreadTokenUsage {
-+                    total: usage.clone(),
-+                    last: usage,
-+                    model_context_window: None,
-+                },
-+            }),
-+        )
-+        .await?;
-+        let view = Rect::new(0, 0, 92, 24);
-+        app.enqueue_thread_notification(
-+            review,
-+            ServerNotification::ItemStarted(ItemStartedNotification::new(
-+                review.to_string(),
-+                "review-turn".into(),
-+                ThreadItemPayload::Reasoning {
-+                    id: "reason".into(),
-+                    summary: vec!["Inspect tests".into()],
-+                    content: vec![],
-+                },
-+                /*started_at_ms*/ 0,
-+            )),
-+        )
-+        .await?;
-+        let rows = app.agent_tree(view);
-+        let row = rows[1].1.to_string();
-+        assert!(row.contains("review (+1)"));
-+        assert!(row.contains("Inspect tests"));
-+        assert!(row.ends_with("2.4K tokens"));
-+        assert_eq!(
-+            app.agent_tree_update_delay(Instant::now()),
-+            Some(Duration::from_secs(1))
-+        );
-+
-+        app.enqueue_thread_notification(
-+            review,
-+            ServerNotification::ThreadStatusChanged(ThreadStatusChangedNotification {
-+                thread_id: review.to_string(),
-+                status: ThreadStatus::Active {
-+                    active_flags: vec![ThreadActiveFlag::WaitingOnUserInput],
-+                },
-+            }),
-+        )
-+        .await?;
-+        assert!(
-+            app.agent_tree(view)[1]
-+                .1
-+                .to_string()
-+                .contains("awaiting input")
-+        );
-+
-+        let finish = |status| {
-+            ServerNotification::TurnCompleted(TurnCompletedNotification {
-+                thread_id: review.to_string(),
-+                turn: turn(status),
-+            })
-+        };
-+        app.enqueue_thread_notification(review, finish(TurnStatus::Completed))
-+            .await?;
-+        let rows = app.agent_tree(view);
-+        assert_eq!(
-+            rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-+            [Some(main), Some(detail), None]
-+        );
-+        assert_eq!(rows.last().unwrap().1.to_string(), FINISHED_AGENTS_HINT);
-+        assert!(
-+            app.agent_navigation
-+                .visible_threads()
-+                .iter()
-+                .any(|(id, _)| *id == review)
-+        );
-+
-+        app.active_thread_id = Some(review);
-+        assert_eq!(app.agent_tree(view)[1].0, Some(review));
-+        app.active_thread_id = Some(main);
-+        app.enqueue_thread_notification(review, started()).await?;
-+        app.enqueue_thread_notification(review, finish(TurnStatus::Failed))
-+            .await?;
-+        let rows = app.agent_tree(view);
-+        assert!(rows[1].1.to_string().contains("failed"));
-+        let now = Instant::now();
-+        assert!(app.agent_tree_update_delay(now).is_some());
-+        app.agent_navigation
-+            .tree_activity
-+            .get_mut(&review)
-+            .unwrap()
-+            .finished = Some((TurnStatus::Failed, now - COMPLETION_GRACE));
-+        let rows = app.agent_tree(view);
-+        assert_eq!(
-+            rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-+            [Some(main), Some(detail)]
-+        );
-+        // This child was restored from metadata, without an attached turn stream.
-+        let status_changed = |status| {
-+            ServerNotification::ThreadStatusChanged(ThreadStatusChangedNotification {
-+                thread_id: detail.to_string(),
-+                status,
-+            })
-+        };
-+        app.enqueue_thread_notification(detail, status_changed(ThreadStatus::Idle))
-+            .await?;
-+        assert!(app.agent_tree(view).is_empty());
-+        app.enqueue_thread_notification(
-+            detail,
-+            status_changed(ThreadStatus::Active {
-+                active_flags: vec![],
-+            }),
-+        )
-+        .await?;
-+        assert_eq!(app.agent_tree(view)[1].0, Some(detail));
-+        Ok(())
-+    }
-+
-+    #[tokio::test]
-+    async fn agent_tree_counts_a_child_announced_by_a_background_parent()
-+    -> color_eyre::eyre::Result<()> {
-+        use codex_app_server_protocol::ItemStartedNotification;
-+        use codex_app_server_protocol::ServerNotification;
-+        use codex_app_server_protocol::SubAgentActivityKind;
-+        use codex_app_server_protocol::ThreadItemPayload;
-+
-+        let mut app = crate::app::test_support::make_test_app().await;
-+        let main = ThreadId::new();
-+        let review = ThreadId::new();
-+        let detail = ThreadId::new();
-+        app.primary_thread_id = Some(main);
-+        app.active_thread_id = Some(main);
-+        app.agent_navigation.upsert(review, None, None, false);
-+        app.agent_navigation.mark_running(review);
-+        app.agent_navigation
-+            .set_agent_path(review, Some("/root/review".into()));
-+        let view = Rect::new(0, 0, 40, 24);
-+        assert_eq!(app.agent_tree(view)[1].1.to_string(), "○ review");
-+
-+        app.enqueue_thread_notification(
-+            review,
-+            ServerNotification::ItemStarted(ItemStartedNotification::new(
-+                review.to_string(),
-+                "review-turn".into(),
-+                ThreadItemPayload::SubAgentActivity {
-+                    id: "spawn-detail".into(),
-+                    kind: SubAgentActivityKind::Started,
-+                    agent_thread_id: detail.to_string(),
-+                    agent_path: "/root/review/detail".into(),
-+                    model: None,
-+                    reasoning_effort: None,
-+                },
-+                /*started_at_ms*/ 0,
-+            )),
-+        )
-+        .await?;
-+        let tree = app.agent_tree(view);
-+        assert_eq!(tree.len(), 2);
-+        assert!(tree[1].1.to_string().starts_with("○ review (+1)"));
-+        Ok(())
-+    }
-+
-+    #[tokio::test]
-+    async fn agent_tree_shows_peers_children_and_collapsed_descendant_counts() {
-+        let mut app = crate::app::test_support::make_test_app().await;
-+        let main = ThreadId::new();
-+        let review = ThreadId::new();
-+        let check = ThreadId::new();
-+        let fix = ThreadId::new();
-+        let scan = ThreadId::new();
-+        let validate = ThreadId::new();
-+        let audit = ThreadId::new();
-+        app.primary_thread_id = Some(main);
-+        app.active_thread_id = Some(main);
-+        let view = Rect::new(0, 0, 40, 24);
-+        assert!(app.agent_tree(view).is_empty());
-+        for (id, path) in [
-+            (review, "/root/review"),
-+            (check, "/root/check"),
-+            (fix, "/root/review/修正"),
-+            (scan, "/root/review/scan"),
-+            (validate, "/root/review/修正/validate"),
-+            (audit, "/root/check/audit"),
-+        ] {
-+            app.agent_navigation.upsert(id, None, None, false);
-+            app.agent_navigation.mark_running(id);
-+            app.agent_navigation.set_agent_path(id, Some(path.into()));
-+        }
-+        app.agent_navigation.set_parent(check, Some(main));
-+        app.agent_navigation.mark_running(review);
-+        let labels = |app: &App| {
-+            app.agent_tree(view)
-+                .iter()
-+                .map(|(id, line)| (*id, line.to_string()))
-+                .collect::<Vec<_>>()
-+        };
-+        assert_eq!(
-+            labels(&app),
-+            [
-+                (Some(main), "● main".into()),
-+                (Some(review), "○ review (+3)".into()),
-+                (Some(check), "○ check (+1)".into()),
-+            ]
-+        );
-+        app.active_thread_id = Some(review);
-+        assert_eq!(
-+            labels(&app),
-+            [
-+                (Some(main), "○ main".into()),
-+                (Some(review), "● review".into()),
-+                (Some(fix), "├─ ○ 修正 (+1)".into()),
-+                (Some(scan), "└─ ○ scan".into()),
-+                (Some(check), "○ check (+1)".into()),
-+            ]
-+        );
-+        app.active_thread_id = Some(fix);
-+        assert_eq!(
-+            labels(&app),
-+            [
-+                (Some(main), "○ main".into()),
-+                (Some(review), "○ review".into()),
-+                (Some(fix), "├─ ● 修正".into()),
-+                (Some(validate), "  └─ ○ validate".into()),
-+                (Some(scan), "└─ ○ scan".into()),
-+            ]
-+        );
-+        let short = app.agent_tree(Rect { height: 6, ..view });
-+        assert_eq!(
-+            short.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-+            [Some(main), Some(fix), None]
-+        );
-+
-+        let rows = app.agent_tree(view);
-+        let conversation = Rect { height: 19, ..view };
-+        let mut buffer = Buffer::empty(view);
-+        let pointer = Position::new(10, 22);
-+        app.conversation_frame.agent_tree = paint(&rows, conversation, Some(pointer), &mut buffer);
-+        assert_eq!(app.agent_tree_target(Some(pointer)), Some(validate));
-+        assert_eq!(
-+            app.agent_tree_target(Some(Position::new(1, 19))),
-+            Some(main)
-+        );
-+        assert_eq!(app.agent_tree_target(Some(Position::new(28, 22))), None);
-+        let hovered = buffer[pointer].clone();
-+        let marker = &buffer[(1, 20)];
-+        let name = &buffer[(3, 20)];
-+        assert_eq!(marker.symbol(), "○");
-+        assert_eq!(marker.fg, name.fg);
-+        assert_eq!(marker.modifier, name.modifier);
-+        assert!(!marker.modifier.contains(Modifier::BOLD));
-+        assert_ne!(marker.fg, Color::Green);
-+        let selected = &buffer[(4, 21)];
-+        assert_eq!(selected.symbol(), "●");
-+        assert!(selected.modifier.contains(Modifier::BOLD));
-+        assert!(marker.fg != selected.fg || marker.modifier.contains(Modifier::DIM));
-+        buffer.reset();
-+        paint(&rows, conversation, None, &mut buffer);
-+        assert!(buffer[pointer].bg != hovered.bg || buffer[pointer].modifier != hovered.modifier);
-+
-+        app.primary_thread_id = Some(ThreadId::new());
-+        assert_eq!(app.agent_tree_target(Some(pointer)), None);
-+    }
-+}
-diff --git a/codex-rs/tui/src/app/link_hover.rs b/codex-rs/tui/src/app/link_hover.rs
---- a/codex-rs/tui/src/app/link_hover.rs
-+++ b/codex-rs/tui/src/app/link_hover.rs
-@@ -149,7 +149,10 @@
-             && tui
-                 .link_hover
-                 .mouse
--                .is_some_and(|mouse| self.transcript_link_at(mouse).is_some())
-+                .is_some_and(|mouse| {
-+                    self.transcript_link_at(mouse).is_some()
-+                        || self.agent_tree_target(Some((mouse.column, mouse.row).into())).is_some()
-+                })
-         {
-             PointerShape::Link
-         } else {
-diff --git a/codex-rs/tui/src/app/loaded_threads.rs b/codex-rs/tui/src/app/loaded_threads.rs
---- a/codex-rs/tui/src/app/loaded_threads.rs
-+++ b/codex-rs/tui/src/app/loaded_threads.rs
-@@ -28,6 +28,7 @@
- #[derive(Debug, Clone, PartialEq, Eq)]
- pub(crate) struct LoadedSubagentThread {
-     pub(crate) thread_id: ThreadId,
-+    pub(crate) parent_thread_id: Option<ThreadId>,
-     pub(crate) agent_nickname: Option<String>,
-     pub(crate) agent_role: Option<String>,
-     pub(crate) agent_path: Option<String>,
-@@ -93,6 +94,7 @@
-                     is_running: matches!(&thread.status, ThreadStatus::Active { .. }),
-                     is_closed: matches!(&thread.status, ThreadStatus::NotLoaded),
-                     thread_id,
-+                    parent_thread_id: thread_spawn_parent_thread_id(&thread.source),
-                     agent_nickname: thread.agent_nickname,
-                     agent_role: thread.agent_role,
-                     agent_path: thread_spawn_agent_path(&thread.source),
-@@ -115,4 +117,4 @@
--fn thread_spawn_parent_thread_id(source: &SessionSource) -> Option<ThreadId> {
-+pub(super) fn thread_spawn_parent_thread_id(source: &SessionSource) -> Option<ThreadId> {
-     match source {
-         SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-             parent_thread_id, ..
-@@ -243,6 +245,7 @@
-                 LoadedSubagentThread {
-                     blocks_direct_input: false,
-                     thread_id: child_thread_id,
-+                    parent_thread_id: Some(primary_thread_id),
-                     agent_nickname: Some("Scout".to_string()),
-                     agent_role: Some("explorer".to_string()),
-                     agent_path: None,
-@@ -252,6 +255,7 @@
-                 LoadedSubagentThread {
-                     blocks_direct_input: true,
-                     thread_id: grandchild_thread_id,
-+                    parent_thread_id: Some(child_thread_id),
-                     agent_nickname: Some("Atlas".to_string()),
-                     agent_role: Some("worker".to_string()),
-                     agent_path: None,
-diff --git a/codex-rs/tui/src/app/owned_transcript.rs b/codex-rs/tui/src/app/owned_transcript.rs
---- a/codex-rs/tui/src/app/owned_transcript.rs
-+++ b/codex-rs/tui/src/app/owned_transcript.rs
-@@ -39,6 +39,7 @@
-     pub(super) chat_strip: Option<Rect>,
-     pub(super) sidebar_input: Option<sidebar::SidebarInputState>,
-     pub(super) close_buttons: [Rect; 2],
-+    pub(super) agent_tree: Vec<(Rect, ThreadId)>,
-     /// A dialog can obscure neighboring content in the terminal's completed buffer.
-     behind_dialog: Option<ratatui::buffer::Buffer>,
-     caller_images: Vec<ImagePlacement>,
-@@ -283,6 +284,9 @@
-         };
-         let mut prepared =
-             self.prepare_conversation(screen_size.into(), caller_inset.or(live), &frames);
-+        let tree = self.agent_tree(prepared.area);
-+        prepared.area.height -= tree.len() as u16;
-+        self.conversation_frame.agent_tree.clear();
-         self.conversation_frame.sidebar = layout;
-         self.conversation_frame.chat_strip = strip;
-         self.conversation_frame.sidebar_input =
-@@ -297,7 +301,9 @@
-         }
-         let highlight_divider =
-             self.pane_resize.is_some() || tui.link_hover.shape == tui::PointerShape::Resize;
--        let hovered_target = self.hovered_sidebar_target(tui.link_hover.position());
-+        let pointer = tui.link_hover.position();
-+        let hovered_target = self.hovered_sidebar_target(pointer);
-+        let agent_pointer = pointer.filter(|_| !self.transcript_view.is_select_mode());
-         // An input refresh opens a fresh terminal buffer. Carry the outer owner's
-         // completed cells through it when only the conversation is being redrawn.
-         let backdrop = caller_inset.map(|_| {
-@@ -330,6 +336,8 @@
-                 }
-             }
-             painted = self.paint_conversation(frame, &prepared);
-+            self.conversation_frame.agent_tree =
-+                super::agent_tree::paint(&tree, prepared.area, agent_pointer, frame.buffer);
-             match &self.conversation_frame.sidebar {
-                 Some(sidebar::SidebarLayout::Chat(panes)) => {
-                     if let Some(companion) = self.side_companions.get_mut(&panes.passive_thread) {
-diff --git a/codex-rs/tui/src/app/session_lifecycle.rs b/codex-rs/tui/src/app/session_lifecycle.rs
---- a/codex-rs/tui/src/app/session_lifecycle.rs
-+++ b/codex-rs/tui/src/app/session_lifecycle.rs
-@@ -333,6 +333,10 @@
-                 if is_parent_owned {
-                     self.agent_navigation.mark_parent_owned(thread_id);
-                 }
-+                self.agent_navigation.set_parent(
-+                    thread_id,
-+                    super::loaded_threads::thread_spawn_parent_thread_id(&thread.source),
-+                );
-                 self.agent_navigation.set_agent_path(thread_id, agent_path);
-                 self.sync_agent_picker_thread(thread_id);
-                 if is_running {
-@@ -1630,6 +1634,8 @@
-                 thread.agent_role,
-                 is_closed,
-             );
-+            self.agent_navigation
-+                .set_parent(thread.thread_id, thread.parent_thread_id);
-             self.agent_navigation
-                 .set_agent_path(thread.thread_id, agent_path);
-             // A live channel can have an empty store after a successful spawn. Only apply server
-diff --git a/codex-rs/tui/src/app/thread_routing.rs b/codex-rs/tui/src/app/thread_routing.rs
---- a/codex-rs/tui/src/app/thread_routing.rs
-+++ b/codex-rs/tui/src/app/thread_routing.rs
-@@ -1210,6 +1210,10 @@
-                 started.thread.agent_role.clone(),
-                 /*is_closed*/ false,
-             );
-+            self.agent_navigation.set_parent(
-+                thread_id,
-+                super::loaded_threads::thread_spawn_parent_thread_id(&started.thread.source),
-+            );
-             self.agent_navigation.set_agent_path(
-                 thread_id,
-                 crate::app_server_session::source_agent_path(&started.thread.source),
-@@ -1256,10 +1260,13 @@
-                 }
-                 _ => false,
-             };
-+            self.update_agent_tree_activity(thread_id, &notification, turn_stopped);
-             let notification = if guard.active {
-                 guard.push_notification_ref(&notification);
-                 Some(notification)
-             } else {
-+                // The agent tree follows descendants while this transcript is buffered.
-+                self.cache_collab_receiver_threads_for_notification(&notification);
-                 if self
-                     .background_voice
-                     .as_ref()
-@@ -1313,6 +1320,11 @@
-         } else if turn_stopped {
-             self.agent_navigation.mark_stopped(thread_id);
-         }
-+        if (is_turn_started || is_thread_closed || turn_stopped)
-+            && self.agent_navigation.get(&thread_id).is_some()
-+        {
-+            self.chat_widget.request_redraw();
-+        }
-
-         // Settings snapshots do not belong in the transcript queue: apply them in receive order.
-         if let Some(ServerNotification::ThreadSettingsUpdated(settings)) = notification.as_ref()
-@@ -1379,12 +1391,14 @@
-         &mut self,
-         notification: &ServerNotification,
-     ) {
--        if let Some(activity) =
--            sub_agent_activity_item(notification).and_then(sub_agent_activity_display)
-+        if let Some(item) = sub_agent_activity_item(notification)
-+            && let Some(activity) = sub_agent_activity_display(item)
-         {
-             let thread_id = activity.thread_id;
-             self.agent_navigation.record_sub_agent_activity(activity);
-+            self.update_agent_tree_spawn_activity(thread_id, item);
-             self.sync_agent_picker_thread(thread_id);
-+            self.chat_widget.request_redraw();
-             return;
-         }
-
-diff --git a/codex-rs/tui/src/app/agent_status_feed.rs b/codex-rs/tui/src/app/agent_status_feed.rs
---- a/codex-rs/tui/src/app/agent_status_feed.rs
-+++ b/codex-rs/tui/src/app/agent_status_feed.rs
-@@ -135,7 +135,7 @@
-     }
- }
-
--fn activity_summary(item: &ThreadItemPayload) -> Option<String> {
-+pub(super) fn activity_summary(item: &ThreadItemPayload) -> Option<String> {
-     let summary = match item {
-         ThreadItemPayload::AgentMessage { text, .. } | ThreadItemPayload::Plan { text, .. } => text,
-         ThreadItemPayload::Reasoning { summary, .. } => summary.last()?,
-diff --git a/codex-rs/tui/src/app/agent_picker.rs b/codex-rs/tui/src/app/agent_picker.rs
---- a/codex-rs/tui/src/app/agent_picker.rs
-+++ b/codex-rs/tui/src/app/agent_picker.rs
-@@ -153,6 +153,7 @@
-                 continue;
-             }
-             let agent_path = crate::app_server_session::source_agent_path(&thread.source);
-+            let parent = super::loaded_threads::thread_spawn_parent_thread_id(&thread.source);
-             let agent_nickname = thread
-                 .agent_nickname
-                 .or_else(|| previous.and_then(|entry| entry.agent_nickname.clone()));
-@@ -163,6 +164,7 @@
-                 self.agent_navigation.mark_parent_owned(thread_id);
-             }
-             self.upsert_agent_picker_thread(thread_id, agent_nickname, agent_role, is_closed);
-+            self.agent_navigation.set_parent(thread_id, parent);
-             self.agent_navigation.set_agent_path(thread_id, agent_path);
-             if !live && update_liveness {
-                 self.agent_navigation.set_running(thread_id, is_running);
-@@ -179,6 +181,7 @@
-         self.agent_navigation.prune_untracked_picker_exclusions();
-
-         self.refresh_agent_picker();
-+        self.chat_widget.request_redraw();
-         if completion.follow_up_requested {
-             self.refresh_agent_picker_threads(app_server, root);
-         }

@@ -1,8 +1,8 @@
 diff --git a/codex-rs/core/src/agent/control/spawn.rs b/codex-rs/core/src/agent/control/spawn.rs
-index c7e97c6..87e04d9 100644
+index 87d708ea400569fa65baf6cbe76d6af32ad2c0a9..0c4673609dc89398b5295f8d1a6e2f975147d71d 100644
 --- a/codex-rs/core/src/agent/control/spawn.rs
 +++ b/codex-rs/core/src/agent/control/spawn.rs
-@@ -22,6 +22,7 @@ use codex_features::Feature;
+@@ -23,6 +23,7 @@ use codex_history::RolloutItem;
  use codex_protocol::dynamic_tools::DynamicToolSpec;
  use codex_protocol::error::AgentErrorContext;
  use codex_protocol::intersect_effective_permission_profiles;
@@ -10,10 +10,10 @@ index c7e97c6..87e04d9 100644
  use codex_protocol::protocol::EnvironmentConfigState;
  use codex_utils_path_uri::PathUri;
  use futures::StreamExt;
-@@ -30,6 +31,145 @@ use std::time::Instant;
- 
+@@ -34,6 +35,145 @@ use tracing::instrument::WithSubscriber;
+
  const AGENT_NAMES: &str = include_str!("../../../assets/agent/agent_names.txt");
- 
+
 +fn read_only_profile(
 +    profile: &codex_protocol::models::PermissionProfile,
 +    roots: &[codex_utils_absolute_path::AbsolutePathBuf],
@@ -156,8 +156,8 @@ index c7e97c6..87e04d9 100644
  /// Initial input delivered after a spawned agent acquires execution capacity.
  ///
  /// V2 communication spawns keep the communication and its context paired so centralized
-@@ -885,6 +1025,9 @@ impl LocalAgentControl {
-         }));
+@@ -941,6 +1081,9 @@ impl LocalAgentControl {
+         ));
          pending_spawn.wait_for_edge().await?;
          let edge_write = edge_write_started_at.elapsed();
 +        if options.mode == Some(crate::agent::types::RestrictedAgentMode::ReadOnly) {
@@ -166,7 +166,7 @@ index c7e97c6..87e04d9 100644
          let child_create_started_at = Instant::now();
          let new_thread = state
              .spawn_child_thread(
-@@ -896,6 +1039,23 @@ impl LocalAgentControl {
+@@ -953,6 +1096,23 @@ impl LocalAgentControl {
              .await
              .map_err(|err| err.with_agent_context(AgentErrorContext::ChildStartup))?;
          let child_create = child_create_started_at.elapsed();
@@ -191,13 +191,13 @@ index c7e97c6..87e04d9 100644
          if let Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
              parent_thread_id, ..
 diff --git a/codex-rs/core/src/agent/control_tests.rs b/codex-rs/core/src/agent/control_tests.rs
-index 0c26ab4..c391403 100644
+index a173fef5efcdb3993b68a70e6e11c52986fb6b0c..0a5939771f0394db2eee111c82e69ab133281822 100644
 --- a/codex-rs/core/src/agent/control_tests.rs
 +++ b/codex-rs/core/src/agent/control_tests.rs
-@@ -272,6 +272,48 @@ struct AgentControlHarness {
+@@ -290,6 +290,48 @@ struct AgentControlHarness {
      control: LocalAgentControl,
  }
- 
+
 +#[tokio::test]
 +async fn spawn_restricted_modes_apply_before_initial_input() {
 +    use crate::agent::types::RestrictedAgentMode;
@@ -244,21 +244,21 @@ index 0c26ab4..c391403 100644
      async fn new() -> Self {
          let (home, config) = test_config().await;
 diff --git a/codex-rs/core/src/agent/types.rs b/codex-rs/core/src/agent/types.rs
-index 55699aa..ae65847 100644
+index 3c30f8ed44983c18d8bc2c27aaf6e7bfc03682ed..6d3052708406facebcb019caa3ed64864b7f7f41 100644
 --- a/codex-rs/core/src/agent/types.rs
 +++ b/codex-rs/core/src/agent/types.rs
-@@ -33,6 +33,7 @@ pub enum SpawnProgramSource {
- 
- #[derive(Clone, Debug, Default)]
+@@ -36,6 +36,7 @@ pub enum SpawnProgramSource {
  pub struct SpawnAgentOptions {
+     pub service_tier: Option<String>,
+     pub request_country: codex_protocol::RequestCountry,
 +    pub mode: Option<RestrictedAgentMode>,
      pub fork_parent_spawn_call_id: Option<String>,
      pub fork_mode: Option<SpawnAgentForkMode>,
      pub parent_thread_id: Option<ThreadId>,
-@@ -51,6 +52,59 @@ pub struct SpawnAgentOptions {
+@@ -56,6 +57,59 @@ pub struct SpawnAgentOptions {
      pub cyber_access_program_source: SpawnProgramSource,
  }
- 
+
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum RestrictedAgentMode {
 +    Plan,
@@ -316,10 +316,10 @@ index 55699aa..ae65847 100644
  #[derive(Clone, Debug)]
  pub struct LiveAgent {
 diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
-index b932d39..35b4a3a 100644
+index cb66dd82d8056b1e1c945b460926f0154eff3d84..5de4df169b67b27bb83130a612d9d47588ec8850 100644
 --- a/codex-rs/core/src/session/mod.rs
 +++ b/codex-rs/core/src/session/mod.rs
-@@ -5137,6 +5137,14 @@ impl Session {
+@@ -5581,6 +5581,14 @@ impl Session {
              developer_sections
                  .push(DeveloperInstructions::new(developer_instructions).render_fragment());
          }
@@ -331,14 +331,14 @@ index b932d39..35b4a3a 100644
 +                .render_fragment(),
 +            );
 +        }
-         let loaded_plugins = self
-             .services
-             .plugins_manager
+         let step_candidates = step_context.extension_data.get::<ToolSuggestCandidates>();
+         // Prompt-only recommendations have no install handler to capture candidates for the step.
+         let prompt_only_candidates = if !tool_suggest_enabled(turn_context)
 diff --git a/codex-rs/core/src/thread_spawn.rs b/codex-rs/core/src/thread_spawn.rs
-index 58dab95..41e8af7 100644
+index 5016eb369688f14a03e7d435e3195e70da1035c6..441282eee749ce188b953eb310e44b70f5cfd931 100644
 --- a/codex-rs/core/src/thread_spawn.rs
 +++ b/codex-rs/core/src/thread_spawn.rs
-@@ -155,11 +155,12 @@ pub(crate) async fn prepare(
+@@ -183,11 +183,12 @@ pub(crate) async fn prepare(
      .await
      .map_err(ThreadSpawnError::Preparation)?;
      let config = prepared.config;
@@ -352,23 +352,23 @@ index 58dab95..41e8af7 100644
          .map_err(ThreadSpawnError::Preparation)?;
      let spawn_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
          parent_thread_id: session.thread_id,
-@@ -198,6 +199,7 @@ pub(crate) async fn prepare(
-             config,
-             source: spawn_source,
+@@ -233,6 +234,7 @@ pub(crate) async fn prepare(
              options: SpawnAgentOptions {
+                 service_tier: prepared.service_tier,
+                 request_country: step_context.settings.request_country().clone(),
 +                mode,
                  fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.to_string()),
                  fork_mode,
                  parent_thread_id: Some(session.thread_id),
 diff --git a/codex-rs/core/src/tools/handlers/multi_agents/spawn.rs b/codex-rs/core/src/tools/handlers/multi_agents/spawn.rs
-index 42ec6df..a371bfe 100644
+index d30593a0ef04c6ae7696af81f04d54748be18573..d60ca10d6270d4eeedc531ee43b7c057fd849209 100644
 --- a/codex-rs/core/src/tools/handlers/multi_agents/spawn.rs
 +++ b/codex-rs/core/src/tools/handlers/multi_agents/spawn.rs
-@@ -127,6 +127,7 @@ async fn handle_spawn_agent(
+@@ -130,6 +130,7 @@ async fn handle_spawn_agent(
                  /*task_name*/ None,
              )?,
              options: SpawnAgentOptions {
 +                mode: None,
-                 fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.clone()),
-                 fork_mode: fork_mode.clone(),
-                 parent_thread_id: Some(session.thread_id),
+                 service_tier: prepared.service_tier,
+                 request_country: step_context.settings.request_country().clone(),
+                 fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.to_string()),

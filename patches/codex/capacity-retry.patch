@@ -1,10 +1,16 @@
 diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_retry.rs
-index 6a42146..9eb6c51 100644
+index e52c7f37acbc47613b5e6352e46177980fc724f8..3fb2ee87ef44c4ef68fac164885529cf813d56a1 100644
 --- a/codex-rs/core/src/responses_retry.rs
 +++ b/codex-rs/core/src/responses_retry.rs
-@@ -86,7 +86,20 @@ pub(crate) async fn handle_response_stream_error(
-         ResponsesStreamRequest::RemoteCompactionV2 => RetryOperation::RemoteCompactionV2,
+@@ -111,13 +111,30 @@ pub(crate) async fn handle_response_stream_error(
+             (RetryOperation::RemoteCompactionV2, Some(phase))
+         }
      };
++    let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
++    let mut max_retries = turn_context.provider.info().stream_max_retries();
++    if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2(_)) {
++        max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
++    }
      let retry_count = retry_state.retries.saturating_add(1);
 -    let Some(delay) = err.retry_delay(retry_count) else {
 +    let delay = err.retry_delay(retry_count).or_else(|| {
@@ -24,13 +30,29 @@ index 6a42146..9eb6c51 100644
          return Err(err);
      };
      let retry_after = err.retry_after();
+
+-    let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
+     if turn_context
+         .config
+         .features
+@@ -145,10 +162,6 @@ pub(crate) async fn handle_response_stream_error(
+         return Ok(());
+     }
+
+-    let mut max_retries = turn_context.provider.info().stream_max_retries();
+-    if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2(_)) {
+-        max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
+-    }
+     let requires_http_fallback = err.requires_http_fallback();
+     let switched = (requires_http_fallback || retry_state.retries >= max_retries)
+         && client_session.try_switch_fallback_transport(&turn_context.session_telemetry, &err);
 diff --git a/codex-rs/core/tests/suite/retry_after.rs b/codex-rs/core/tests/suite/retry_after.rs
-index c2b1d6c..3ce1fbf 100644
+index 55090d7205f5f68f9c42450c3a5cf2f2af66b3af..aea640e56114cb5e78d049b1a30a708f47300c18 100644
 --- a/codex-rs/core/tests/suite/retry_after.rs
 +++ b/codex-rs/core/tests/suite/retry_after.rs
-@@ -500,7 +500,8 @@ async fn exhausted_http_retries_preserve_deadline_through_error_mapping() {
+@@ -511,7 +511,8 @@ async fn exhausted_http_retries_preserve_deadline_through_error_mapping() {
  }
- 
+
  /// Retry advice changes delays but never extends either retry budget or its displayed count.
 -#[test_case::test_case(None, 2, 3; "without_advice")]
 +#[test_case::test_case(None, 0, 3; "without_advice_or_stream_retries")]
@@ -38,9 +60,9 @@ index c2b1d6c..3ce1fbf 100644
  #[test_case::test_case(Some("0"), 0, 3; "advice_without_stream_retries")]
  #[test_case::test_case(Some("0"), 2, 9; "advice_with_stream_retries")]
  #[tokio::test(flavor = "current_thread")]
-@@ -563,13 +564,9 @@ async fn responses_http_overload_respects_retry_limits(
+@@ -574,13 +575,9 @@ async fn responses_http_overload_respects_retry_limits(
      .expect("overload retries should finish the turn within 10 seconds");
- 
+
      assert_eq!(error_events, 1);
 -    let expected_messages = if retry_after.is_some() {
 -        (1..=stream_max_retries)
@@ -55,16 +77,16 @@ index c2b1d6c..3ce1fbf 100644
      assert_eq!(reconnect_messages, expected_messages);
      let request_count = server
          .received_requests()
-@@ -938,7 +935,7 @@ async fn compact_v2_rate_limit_uses_server_advice(
+@@ -949,7 +946,7 @@ async fn compact_v2_rate_limit_uses_server_advice(
      Ok(())
  }
- 
+
 -/// Headerless remote compaction v2 overloads exhaust request retries before one terminal error.
 +/// With stream retries disabled, remote compaction v2 exhausts only request retries.
  #[tokio::test(flavor = "current_thread")]
  async fn compact_v2_overload_without_retry_after_exhausts_request_retries() -> Result<()> {
      skip_if_no_network!(Ok(()));
-@@ -965,7 +962,7 @@ async fn compact_v2_overload_without_retry_after_exhausts_request_retries() -> R
+@@ -976,7 +973,7 @@ async fn compact_v2_overload_without_retry_after_exhausts_request_retries() -> R
          .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
          .with_config(|config| {
              config.model_provider.request_max_retries = Some(2);
@@ -73,16 +95,16 @@ index c2b1d6c..3ce1fbf 100644
          })
          .build_with_auto_env(&server)
          .await?;
-@@ -1270,7 +1267,7 @@ async fn sse_failure_uses_server_advice(
+@@ -1281,7 +1278,7 @@ async fn sse_failure_uses_server_advice(
      Ok(())
  }
- 
+
 -/// A streamed backend overload remains terminal despite an enclosing retry header.
 +/// Disabling stream retries keeps a streamed overload terminal, even with a retry header.
  #[tokio::test(flavor = "current_thread")]
  async fn sse_overload_with_retry_after_is_terminal() -> Result<()> {
      skip_if_no_network!(Ok(()));
-@@ -1290,7 +1287,7 @@ async fn sse_overload_with_retry_after_is_terminal() -> Result<()> {
+@@ -1301,7 +1298,7 @@ async fn sse_overload_with_retry_after_is_terminal() -> Result<()> {
      let test = test_codex()
          .with_config(|config| {
              config.model_provider.request_max_retries = Some(2);
@@ -91,10 +113,10 @@ index c2b1d6c..3ce1fbf 100644
          })
          .build_with_auto_env(&server)
          .await?;
-@@ -1343,32 +1340,44 @@ async fn sse_overload_with_retry_after_is_terminal() -> Result<()> {
+@@ -1354,32 +1351,44 @@ async fn sse_overload_with_retry_after_is_terminal() -> Result<()> {
      Ok(())
  }
- 
+
 -/// A streamed backend overload without retry advice must complete with one terminal error.
 +/// Streamed overloads without advice stop when the configured retry budget is exhausted.
 +#[test_case::test_case(0; "disabled")]
@@ -103,7 +125,7 @@ index c2b1d6c..3ce1fbf 100644
 -async fn sse_overload_without_retry_after_is_terminal() -> Result<()> {
 +async fn sse_overload_without_retry_after_respects_retry_limit(max_retries: u64) -> Result<()> {
      skip_if_no_network!(Ok(()));
- 
+
      let mut telemetry = RetryTelemetryCapture::install();
      let server = responses::start_mock_server().await;
 -    let response_mock = responses::mount_sse_once(
@@ -133,9 +155,9 @@ index c2b1d6c..3ce1fbf 100644
          })
          .build_with_auto_env(&server)
          .await?;
- 
+
      submit_user_input(&test, "reject the streamed overload").await?;
- 
+
 +    for attempt in 1..=max_retries {
 +        let retry = telemetry.next_retry().await;
 +        assert_eq!(retry.attempt, attempt);
@@ -146,9 +168,9 @@ index c2b1d6c..3ce1fbf 100644
      let mut error_events = 0;
      let mut stream_error_events = 0;
      loop {
-@@ -1397,8 +1406,8 @@ async fn sse_overload_without_retry_after_is_terminal() -> Result<()> {
+@@ -1408,8 +1417,8 @@ async fn sse_overload_without_retry_after_is_terminal() -> Result<()> {
      }
- 
+
      assert_eq!(error_events, 1);
 -    assert_eq!(stream_error_events, 0);
 -    assert_eq!(response_mock.requests().len(), 1);
@@ -157,7 +179,7 @@ index c2b1d6c..3ce1fbf 100644
      let request_count = server
          .received_requests()
          .await
-@@ -1406,7 +1415,7 @@ async fn sse_overload_without_retry_after_is_terminal() -> Result<()> {
+@@ -1417,7 +1426,7 @@ async fn sse_overload_without_retry_after_is_terminal() -> Result<()> {
          .into_iter()
          .filter(|request| request.url.path() == "/v1/responses")
          .count();
@@ -166,10 +188,10 @@ index c2b1d6c..3ce1fbf 100644
      assert_eq!(
          telemetry.events.try_recv(),
          Err(mpsc::error::TryRecvError::Empty)
-@@ -2150,13 +2159,15 @@ async fn websocket_overload_retries_only_while_it_has_retry_after(
+@@ -2217,13 +2226,15 @@ async fn websocket_overload_retries_only_while_it_has_retry_after(
      Ok(())
  }
- 
+
 -/// Headerless websocket overloads must neither reconnect nor fall back to HTTP.
 +/// Headerless overloads recover in the same turn when stream retries are enabled.
 +#[test_case::test_case(0; "disabled")]
@@ -178,14 +200,14 @@ index c2b1d6c..3ce1fbf 100644
 -async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
 +async fn websocket_overload_without_retry_after(max_retries: u64) -> Result<()> {
      skip_if_no_network!(Ok(()));
- 
+
      let mut telemetry = RetryTelemetryCapture::install();
 -    let server = responses::start_websocket_server(vec![vec![
 +    let mut connections = vec![vec![
          vec![
              responses::ev_response_created("prewarm"),
              responses::ev_completed("prewarm"),
-@@ -2169,15 +2180,16 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
+@@ -2236,15 +2247,16 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
                  "message": "This model is disabled."
              }
          })],
@@ -206,10 +228,10 @@ index c2b1d6c..3ce1fbf 100644
          })
          .build_with_websocket_server(&server)
          .await?;
-@@ -2188,6 +2200,13 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
+@@ -2255,6 +2267,13 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
      assert_eq!(warmup.body_json()["generate"].as_bool(), Some(false));
      submit_user_input(&test, "reject the websocket overload").await?;
- 
+
 +    for attempt in 1..=max_retries {
 +        let retry = telemetry.next_retry().await;
 +        assert_eq!(retry.attempt, attempt);
@@ -220,7 +242,7 @@ index c2b1d6c..3ce1fbf 100644
      let mut error_events = 0;
      let mut stream_error_events = 0;
      let mut fallback_warning_events = 0;
-@@ -2213,7 +2232,7 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
+@@ -2280,7 +2299,7 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
              EventMsg::TurnComplete(event) => {
                  assert_eq!(
                      event.error.and_then(|error| error.codex_error_info),
@@ -229,10 +251,10 @@ index c2b1d6c..3ce1fbf 100644
                  );
                  break;
              }
-@@ -2221,14 +2240,17 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
+@@ -2288,14 +2307,17 @@ async fn websocket_overload_without_retry_after_is_terminal() -> Result<()> {
          }
      }
- 
+
 -    assert_eq!(error_events, 1);
 -    assert_eq!(stream_error_events, 0);
 +    assert_eq!(error_events, usize::from(max_retries == 0));
@@ -251,12 +273,12 @@ index c2b1d6c..3ce1fbf 100644
          telemetry.events.try_recv(),
          Err(mpsc::error::TryRecvError::Empty)
 diff --git a/codex-rs/model-provider-info/src/lib.rs b/codex-rs/model-provider-info/src/lib.rs
-index efd48f1..9c37b0f 100644
+index 110c42ab84206b3ee495d70fbcddc1d4d30d8216..4b618efc5207130e383af70d6f60c520500701a0 100644
 --- a/codex-rs/model-provider-info/src/lib.rs
 +++ b/codex-rs/model-provider-info/src/lib.rs
-@@ -71,7 +71,7 @@ pub fn read_managed_residency_requirement() -> Option<ResidencyRequirement> {
+@@ -72,7 +72,7 @@ pub fn read_managed_residency_requirement() -> Option<ResidencyRequirement> {
  }
- 
+
  const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 300_000;
 -const DEFAULT_STREAM_MAX_RETRIES: u64 = 5;
 +const DEFAULT_STREAM_MAX_RETRIES: u64 = 10;

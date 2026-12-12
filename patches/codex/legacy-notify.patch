@@ -1,10 +1,33 @@
 diff --git a/codex-rs/hooks/src/legacy_notify.rs b/codex-rs/hooks/src/legacy_notify.rs
+index 28953ebcd73901c3717b58af954ce169112f7830..bbc1737d627f36cefd2d5cbf9a78ae6281460631 100644
 --- a/codex-rs/hooks/src/legacy_notify.rs
 +++ b/codex-rs/hooks/src/legacy_notify.rs
-@@ -41,6 +41,54 @@
+@@ -111,6 +111,13 @@ fn notify_commands(
+         Some(command)
+     };
+
++    let user_json = |args: &[String]| {
++        #[cfg(windows)]
++        { windows_notify_json(payload, args).ok().flatten() }
++        #[cfg(not(windows))]
++        { let _ = args; legacy_notify_json(payload).ok() }
++    };
++
+     if let [program, action, args @ ..] = argv
+         && action == "turn-ended"
+         && is_computer_use_helper(program)
+@@ -124,10 +131,58 @@ fn notify_commands(
+         // Remove forwarding so only Core can launch the user's notifier.
+         let helper = prepare(&argv[..2], metadata)?;
+         let previous = previous_notifier(args)
+-            .and_then(|args| prepare(&args, legacy_notify_json(payload).ok()?));
++            .and_then(|args| prepare(&args, user_json(&args)?));
+         return Some((helper, previous));
      }
- }
- 
+-    Some((prepare(argv, legacy_notify_json(payload).ok()?)?, None))
++    Some((prepare(argv, user_json(argv)?)?, None))
++}
++
 +#[cfg(any(windows, test))]
 +fn windows_arg_bound(arg: &str) -> usize {
 +    // Reserve quoting, the argument separator, and worst-case escaping.
@@ -51,39 +74,13 @@ diff --git a/codex-rs/hooks/src/legacy_notify.rs b/codex-rs/hooks/src/legacy_not
 +        }
 +    }
 +    Ok(None)
-+}
-+
+ }
+
  // TODO: Remove this hook and its environment plumbing when legacy `notify` support is removed.
- pub(crate) fn notify_hook(argv: Vec<String>, environment: Arc<Vec<(OsString, OsString)>>) -> Hook {
-     let argv = Arc::new(argv);
-@@ -54,7 +102,19 @@
-                     Some(command) => command,
-                     None => return HookResult::Success,
-                 };
--                if let Ok(notify_payload) = legacy_notify_json(payload) {
-+                #[cfg(windows)]
-+                let notify_payload = match windows_notify_json(payload, &argv) {
-+                    Ok(Some(json)) => Some(json),
-+                    Ok(None) => {
-+                        return HookResult::FailedContinue(anyhow::anyhow!(
-+                            "legacy notify command and metadata exceed the Windows argument budget"
-+                        ).into());
-+                    }
-+                    Err(_) => None,
-+                };
-+                #[cfg(not(windows))]
-+                let notify_payload = legacy_notify_json(payload).ok();
-+                if let Some(notify_payload) = notify_payload {
-                     command.arg(notify_payload);
-                 }
- 
-@@ -116,6 +176,47 @@
-         let serialized = serde_json::to_string(&notification)?;
-         let actual: Value = serde_json::from_str(&serialized)?;
-         assert_eq!(actual, expected_notification_json());
-+        Ok(())
-+    }
-+
+@@ -232,6 +287,47 @@ mod tests {
+         Ok(())
+     }
+
 +    #[test]
 +    fn windows_notify_keeps_short_payloads_and_bounds_escaped_previews() -> Result<()> {
 +        let mut payload = HookPayload {
@@ -122,6 +119,9 @@ diff --git a/codex-rs/hooks/src/legacy_notify.rs b/codex-rs/hooks/src/legacy_not
 +            assert!(text.ends_with('\u{2026}'));
 +        }
 +        assert!(windows_notify_json(&payload, &["a".repeat(30_000)])?.is_none());
-         Ok(())
-     }
- 
++        Ok(())
++    }
++
+     pub(super) fn sample_hook_payload() -> HookPayload {
+         HookPayload {
+             session_id: ThreadId::new(),

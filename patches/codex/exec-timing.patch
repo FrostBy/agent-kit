@@ -1,11 +1,11 @@
 diff --git a/codex-rs/tui/src/exec_cell/live_output.rs b/codex-rs/tui/src/exec_cell/live_output.rs
-index 46f9ab2..b06b05b 100644
+index 1b52fdfb8fed1d804c33f9d9819e000f7d15f9dd..9ef7fbc81258827868228e27c1e5ac499d03d289 100644
 --- a/codex-rs/tui/src/exec_cell/live_output.rs
 +++ b/codex-rs/tui/src/exec_cell/live_output.rs
-@@ -96,6 +96,10 @@ impl LiveCommandOutput {
+@@ -69,6 +69,10 @@ impl LiveCommandOutput {
          }
      }
- 
+
 +    pub(super) fn completed_lines(&self) -> usize {
 +        self.completed_lines
 +    }
@@ -14,13 +14,13 @@ index 46f9ab2..b06b05b 100644
          self.completed_lines
              .saturating_add(usize::from(self.has_partial_line))
 diff --git a/codex-rs/tui/src/exec_cell/model.rs b/codex-rs/tui/src/exec_cell/model.rs
-index 241e682..d4df3de 100644
+index fe43ee3f533141f052aebc5ca6c45455e74f07e3..98e7bbdd0f9d7f40081cdc139b68e65884cbd5de 100644
 --- a/codex-rs/tui/src/exec_cell/model.rs
 +++ b/codex-rs/tui/src/exec_cell/model.rs
-@@ -65,6 +65,12 @@ impl CommandOutput {
+@@ -66,6 +66,12 @@ impl CommandOutput {
          }
      }
- 
+
 +    pub(super) fn completed_live_lines(&self) -> usize {
 +        self.live_output
 +            .as_ref()
@@ -31,7 +31,7 @@ index 241e682..d4df3de 100644
      pub(super) fn lines(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
          match self.live_output.as_ref() {
 diff --git a/codex-rs/tui/src/exec_cell/render.rs b/codex-rs/tui/src/exec_cell/render.rs
-index fe6c327..9e37da0 100644
+index 1e3c6fee3398804aa538e2531ee4ff62d90e1b6c..c8a46ff85a352b2e4c18d1b9e821173792449d06 100644
 --- a/codex-rs/tui/src/exec_cell/render.rs
 +++ b/codex-rs/tui/src/exec_cell/render.rs
 @@ -15,6 +15,7 @@ use crate::motion::ReducedMotionIndicator;
@@ -42,7 +42,7 @@ index fe6c327..9e37da0 100644
  use crate::style::accent_color;
  use crate::terminal_hyperlinks::HyperlinkLine;
  use crate::terminal_hyperlinks::LogicalLineSource;
-@@ -537,7 +538,27 @@ impl ExecCell {
+@@ -543,7 +544,27 @@ impl ExecCell {
          } else {
              strip_bash_lc_and_escape(&call.command)
          };
@@ -68,13 +68,13 @@ index fe6c327..9e37da0 100644
 +                }
 +            }
 +        }
- 
+
          let continuation_wrap_width = layout.command_continuation.wrap_width(width);
          let continuation_opts =
-@@ -900,6 +921,78 @@ mod tests {
+@@ -907,6 +928,78 @@ mod tests {
              .collect::<String>()
      }
- 
+
 +    #[test]
 +    fn command_header_elapsed_and_live_lines_snapshot() {
 +        let mut cell = new_active_exec_command(
@@ -152,7 +152,7 @@ index fe6c327..9e37da0 100644
          let long_url_like = format!(
 diff --git a/codex-rs/tui/src/exec_cell/snapshots/codex_tui__exec_cell__render__tests__command_header_elapsed_and_live_lines.snap b/codex-rs/tui/src/exec_cell/snapshots/codex_tui__exec_cell__render__tests__command_header_elapsed_and_live_lines.snap
 new file mode 100644
-index 0000000..3d548cc
+index 0000000000000000000000000000000000000000..3d548cccf1fdb4615543d42cccb5c3a5fa4f3cea
 --- /dev/null
 +++ b/codex-rs/tui/src/exec_cell/snapshots/codex_tui__exec_cell__render__tests__command_header_elapsed_and_live_lines.snap
 @@ -0,0 +1,9 @@

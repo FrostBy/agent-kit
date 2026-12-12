@@ -12,7 +12,7 @@ fs.mkdirSync(home, { recursive: true });
 const command = [process.execPath, path.join(root, 'statusline.js'), '--codex-native'];
 const overrides = {
   model_provider: 'footer-test',
-  'model_providers.footer-test': { name: 'Isolated footer test', base_url: 'http://127.0.0.1:9/v1', wire_api: 'responses', needs_openai_auth: false },
+  'model_providers.footer-test': { name: 'Isolated footer test', base_url: 'http://127.0.0.1:9/v1', wire_api: 'responses', requires_openai_auth: false },
   'tui.status_line_command': { command, refresh_interval_ms: 1000, timeout_ms: 1500, max_lines: 32 },
 };
 const toml = (value) => value && typeof value === 'object' && !Array.isArray(value)

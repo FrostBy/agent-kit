@@ -1,11 +1,11 @@
 diff --git a/codex-rs/tui/src/app/tests/permission_selection_tests.rs b/codex-rs/tui/src/app/tests/permission_selection_tests.rs
-index 725ee66..197848b 100644
+index 6beed5dbf52c6f3cb4c99984b8b92e4d917a3646..12ae4eb0022d0aea3112e5b09244bfbf93a488b1 100644
 --- a/codex-rs/tui/src/app/tests/permission_selection_tests.rs
 +++ b/codex-rs/tui/src/app/tests/permission_selection_tests.rs
-@@ -3,6 +3,83 @@
- use super::*;
- use pretty_assertions::assert_eq;
- 
+@@ -38,6 +38,83 @@ enabled = false
+     Ok(())
+ }
+
 +#[tokio::test]
 +async fn shift_tab_full_access_reaches_app_server() -> Result<()> {
 +    boxed_future!(async {
@@ -87,10 +87,10 @@ index 725ee66..197848b 100644
  async fn builtin_permission_selection_adopts_server_settings() -> Result<()> {
      let (mut app, mut events, _ops) = make_test_app_with_channels().await;
 diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
-index 44ba6ca..fdb1a1a 100644
+index ebe7e2c713c94e2cb1e446b016fb2b1ed20ccc7a..5928ce47033e2ebb03af8f7cc7598b0fd997dd1f 100644
 --- a/codex-rs/tui/src/chatwidget.rs
 +++ b/codex-rs/tui/src/chatwidget.rs
-@@ -796,6 +796,7 @@ pub(crate) struct ChatWidget {
+@@ -856,6 +856,7 @@ pub(crate) struct ChatWidget {
      status_line_workspace_messages_disabled: bool,
      // Cached command-backed status-line output and refresh state.
      status_line_command: status_line_command::StatusLineCommandState,
@@ -99,10 +99,10 @@ index 44ba6ca..fdb1a1a 100644
      thread_usage: thread_usage::ThreadUsageState,
      // Current thread-goal status shown in the status line when plan mode is inactive.
 diff --git a/codex-rs/tui/src/chatwidget/constructor.rs b/codex-rs/tui/src/chatwidget/constructor.rs
-index 8135a5e..e8674d7 100644
+index ab1fd739a36cffc0bb0a74c986666c1da7316f00..3d7d9ecc9c90ff9ae5bf8bc2ca2d6e14b808557a 100644
 --- a/codex-rs/tui/src/chatwidget/constructor.rs
 +++ b/codex-rs/tui/src/chatwidget/constructor.rs
-@@ -298,6 +298,7 @@ impl ChatWidget {
+@@ -384,6 +384,7 @@ impl ChatWidget {
              status_line_workspace_headline_last_requested_at: None,
              status_line_workspace_messages_disabled: false,
              status_line_command: status_line_command::StatusLineCommandState::default(),
@@ -111,11 +111,11 @@ index 8135a5e..e8674d7 100644
              current_goal_status_indicator: None,
              current_goal_status: None,
 diff --git a/codex-rs/tui/src/chatwidget/interaction.rs b/codex-rs/tui/src/chatwidget/interaction.rs
-index db5d2d8..dfca5f0 100644
+index be786d5751dac341325eb94f5d8ac96d94ff0a78..208831d8c1fcc6b4d9cbd9946401f47eba06b62f 100644
 --- a/codex-rs/tui/src/chatwidget/interaction.rs
 +++ b/codex-rs/tui/src/chatwidget/interaction.rs
-@@ -333,17 +333,18 @@ impl ChatWidget {
- 
+@@ -412,17 +412,18 @@ impl ChatWidget {
+
          match key_event {
              KeyEvent {
 -                code: KeyCode::BackTab,
@@ -138,13 +138,13 @@ index db5d2d8..dfca5f0 100644
              }
              _ => {
 diff --git a/codex-rs/tui/src/chatwidget/settings.rs b/codex-rs/tui/src/chatwidget/settings.rs
-index 0ad24b0..19fd57a 100644
+index 0ac6299f3f1efb8cc054843d52f8f2e0d98db4d9..ec9e3b1b44ce82ab15a56dc308601f06ace95be8 100644
 --- a/codex-rs/tui/src/chatwidget/settings.rs
 +++ b/codex-rs/tui/src/chatwidget/settings.rs
-@@ -731,6 +731,126 @@ impl ChatWidget {
+@@ -833,6 +833,126 @@ impl ChatWidget {
          self.update_collaboration_mode_indicator();
      }
- 
+
 +    pub(super) fn status_line_mode(&self) -> &'static str {
 +        if let Some(mode) = self.pending_interaction_mode {
 +            return if mode == ModeKind::Plan {
@@ -269,7 +269,7 @@ index 0ad24b0..19fd57a 100644
      pub(super) fn cycle_collaboration_mode(&mut self) {
          if !self.collaboration_modes_enabled() {
 diff --git a/codex-rs/tui/src/chatwidget/status_line_command.rs b/codex-rs/tui/src/chatwidget/status_line_command.rs
-index 344dcc4..e46a0d5 100644
+index a29c6a2c92ce4a0020a51b7ab3ce8cad0470dfa7..6c74dc2e2b7ca78db1f4d751cf61be7c2aeb6468 100644
 --- a/codex-rs/tui/src/chatwidget/status_line_command.rs
 +++ b/codex-rs/tui/src/chatwidget/status_line_command.rs
 @@ -39,6 +39,7 @@ struct StatusLineCommandPayload<'a> {
@@ -280,7 +280,7 @@ index 344dcc4..e46a0d5 100644
      cost: CostPayload,
      columns: u16,
      rows: u16,
-@@ -479,6 +480,7 @@ impl ChatWidget {
+@@ -474,6 +475,7 @@ impl ChatWidget {
                      number: pr.number,
                      url: pr.url.clone(),
                  }),
@@ -289,13 +289,13 @@ index 344dcc4..e46a0d5 100644
              cost: CostPayload {
                  estimated_thread_cost_usd_micros: estimated_usage
 diff --git a/codex-rs/tui/src/chatwidget/status_line_command_tests.rs b/codex-rs/tui/src/chatwidget/status_line_command_tests.rs
-index 1f6d90e..ed1759f 100644
+index 1f6d90ecc7221a077bba5d6a621e9226b924fb4c..ed1759ffea58a418512c5f24332a1a6d6ff4968f 100644
 --- a/codex-rs/tui/src/chatwidget/status_line_command_tests.rs
 +++ b/codex-rs/tui/src/chatwidget/status_line_command_tests.rs
 @@ -57,6 +57,122 @@ async fn windows_command_timeout_is_bounded() {
      assert!(started.elapsed() < Duration::from_secs(2));
  }
- 
+
 +#[tokio::test]
 +async fn shift_tab_updates_interaction_mode_payload() {
 +    for key in [
@@ -416,13 +416,13 @@ index 1f6d90e..ed1759f 100644
  async fn payload_keeps_context_usage_separate_from_session_usage() {
      let (mut chat, _sender, _events, _operations) =
 diff --git a/codex-rs/tui/src/chatwidget/tests/app_server.rs b/codex-rs/tui/src/chatwidget/tests/app_server.rs
-index f10acfc..7b649ee 100644
+index 406d456b6aa59da163d2e1c5777b1003b30d2483..c571f8364fea7190caf67e735fe21461bbd83efe 100644
 --- a/codex-rs/tui/src/chatwidget/tests/app_server.rs
 +++ b/codex-rs/tui/src/chatwidget/tests/app_server.rs
-@@ -45,6 +45,80 @@ fn thread_settings_for_test(
+@@ -45,6 +45,80 @@ pub(super) fn thread_settings_for_test(
      }
  }
- 
+
 +#[tokio::test]
 +async fn shift_tab_full_access_survives_thread_settings_updated() {
 +    for reviewer in [ApprovalsReviewer::User, ApprovalsReviewer::AutoReview] {
@@ -497,16 +497,16 @@ index f10acfc..7b649ee 100644
 +    }
 +}
 +
- fn configured_thread_session(thread_id: ThreadId) -> crate::session_state::ThreadSessionState {
-     crate::session_state::ThreadSessionState {
-         daybreak_enabled: false,
+ pub(super) fn configured_thread_session(
+     thread_id: ThreadId,
+ ) -> crate::session_state::ThreadSessionState {
 diff --git a/codex-rs/tui/src/chatwidget/tests/plan_mode.rs b/codex-rs/tui/src/chatwidget/tests/plan_mode.rs
-index a87c0ed..ba3f08c 100644
+index 570c24acc0b260e5fbee39cd53b38fab46091b85..715ccb3baa1ddf5e638fe7ae9bca3a2fb6c83fc0 100644
 --- a/codex-rs/tui/src/chatwidget/tests/plan_mode.rs
 +++ b/codex-rs/tui/src/chatwidget/tests/plan_mode.rs
-@@ -1316,22 +1316,175 @@ async fn enter_submits_when_plan_stream_is_not_active() {
+@@ -1331,22 +1331,175 @@ async fn enter_submits_when_plan_stream_is_not_active() {
  }
- 
+
  #[tokio::test]
 -async fn collab_mode_shift_tab_cycles_only_when_idle() {
 -    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
@@ -582,7 +582,7 @@ index a87c0ed..ba3f08c 100644
 +        }
 +    }
 +}
- 
+
 -    chat.handle_key_event(KeyEvent::from(KeyCode::BackTab));
 -    assert_eq!(chat.active_collaboration_mode_kind(), ModeKind::Default);
 -    assert_eq!(chat.current_collaboration_mode(), &initial);
@@ -643,7 +643,7 @@ index a87c0ed..ba3f08c 100644
 +        }
 +    }
 +}
- 
+
 -    chat.on_task_started();
 -    let before = chat.active_collaboration_mode_kind();
 -    chat.handle_key_event(KeyEvent::from(KeyCode::BackTab));
@@ -692,13 +692,13 @@ index a87c0ed..ba3f08c 100644
 +        }
 +    }
  }
- 
+
  #[tokio::test]
 diff --git a/codex-rs/tui/src/chatwidget/turn_runtime.rs b/codex-rs/tui/src/chatwidget/turn_runtime.rs
-index 1fda936..8460a1d 100644
+index 23539e9cc1fde5179339925ad9627fb8d62d370e..b9499d1403185610f086f847d8b1ffd5056feae1 100644
 --- a/codex-rs/tui/src/chatwidget/turn_runtime.rs
 +++ b/codex-rs/tui/src/chatwidget/turn_runtime.rs
-@@ -48,6 +48,11 @@ impl ChatWidget {
+@@ -57,6 +57,11 @@ impl ChatWidget {
                  || self.review.is_review_mode
                  || self.mcp_startup_status.is_some(),
          );

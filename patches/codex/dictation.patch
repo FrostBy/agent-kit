@@ -1,8 +1,8 @@
 diff --git a/codex-rs/app-server-protocol/src/protocol/v2/realtime.rs b/codex-rs/app-server-protocol/src/protocol/v2/realtime.rs
-index 31a4b10..74376f2 100644
+index 804b62b0c980bf725020c7b27e4c1aa45efd42bb..79b0af1cd5343f1b94d6e7714d9aca98a372c170 100644
 --- a/codex-rs/app-server-protocol/src/protocol/v2/realtime.rs
 +++ b/codex-rs/app-server-protocol/src/protocol/v2/realtime.rs
-@@ -290,6 +290,13 @@ pub enum ThreadRealtimeStartTransport {
+@@ -407,6 +407,13 @@ pub enum ThreadRealtimeStartTransport {
          /// realtime events data channel.
          sdp: String,
      },
@@ -17,10 +17,10 @@ index 31a4b10..74376f2 100644
          /// Identifier of a realtime call already created and negotiated by the client.
          #[serde(rename = "callId")]
 diff --git a/codex-rs/app-server/src/request_processors/turn_processor.rs b/codex-rs/app-server/src/request_processors/turn_processor.rs
-index 6a69cc8..f91ab81 100644
+index 8b86652f19a94b98f270c35b00ed0f7bf3ab4caa..587305c3bf60312b737cd9fc308eac424d6dc4e5 100644
 --- a/codex-rs/app-server/src/request_processors/turn_processor.rs
 +++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
-@@ -1288,7 +1288,10 @@ impl TurnRequestProcessor {
+@@ -1475,7 +1475,10 @@ impl TurnRequestProcessor {
      ) -> Result<Option<ThreadRealtimeStartResponse>, JSONRPCErrorError> {
          let attaches_existing_call = matches!(
              &params.transport,
@@ -32,7 +32,7 @@ index 6a69cc8..f91ab81 100644
          );
          if attaches_existing_call {
              let unsupported_option = if params.include_startup_context == Some(true) {
-@@ -1363,9 +1366,17 @@ impl TurnRequestProcessor {
+@@ -1548,9 +1551,17 @@ impl TurnRequestProcessor {
                      ThreadRealtimeStartTransport::Webrtc { sdp } => {
                          ConversationStartTransport::Webrtc { sdp }
                      }
@@ -51,10 +51,10 @@ index 6a69cc8..f91ab81 100644
                          }
                      }
 diff --git a/codex-rs/config/src/tui_keymap.rs b/codex-rs/config/src/tui_keymap.rs
-index 2d7ae5d..f60eba1 100644
+index 383ce17689f7ec286cce00f5cdff2608fb38b4cb..0156768539849fd7579b686380430a836f0fdcff 100644
 --- a/codex-rs/config/src/tui_keymap.rs
 +++ b/codex-rs/config/src/tui_keymap.rs
-@@ -211,6 +211,8 @@ pub struct TuiChatKeymap {
+@@ -227,6 +227,8 @@ pub struct TuiChatKeymap {
      pub toggle_voice: Option<KeybindingsSpec>,
      /// Toggle the microphone in an active voice conversation.
      pub toggle_voice_mute: Option<KeybindingsSpec>,
@@ -64,11 +64,11 @@ index 2d7ae5d..f60eba1 100644
      pub interrupt_turn: Option<KeybindingsSpec>,
      /// Decrease the active reasoning effort.
 diff --git a/codex-rs/core/config.schema.json b/codex-rs/core/config.schema.json
-index 7c95cb7..3290f3d 100644
+index 5d290b861f3698553d53a36b95615c6b2e334502..260fc4fff54d330daac6fa7343a8e789e101587b 100644
 --- a/codex-rs/core/config.schema.json
 +++ b/codex-rs/core/config.schema.json
-@@ -5360,7 +5360,8 @@
-               "prompt_stack_back": null,
+@@ -5776,7 +5776,8 @@
+               "scroll_up": null,
                "skip_question": null,
                "toggle_voice": null,
 -              "toggle_voice_mute": null
@@ -77,7 +77,7 @@ index 7c95cb7..3290f3d 100644
              },
              "composer": {
                "history_search_next": null,
-@@ -5981,6 +5982,14 @@
+@@ -6452,6 +6453,14 @@
              }
            ],
            "description": "Toggle the microphone in an active voice conversation."
@@ -92,8 +92,8 @@ index 7c95cb7..3290f3d 100644
          }
        },
        "type": "object"
-@@ -6542,7 +6551,8 @@
-             "prompt_stack_back": null,
+@@ -7041,7 +7050,8 @@
+             "scroll_up": null,
              "skip_question": null,
              "toggle_voice": null,
 -            "toggle_voice_mute": null
@@ -103,12 +103,12 @@ index 7c95cb7..3290f3d 100644
          },
          "composer": {
 diff --git a/codex-rs/core/src/realtime_conversation.rs b/codex-rs/core/src/realtime_conversation.rs
-index 9195883..9c54b58 100644
+index 92efd67c26ce89fe852bd626304bd296bf4a7275..99b4b911a27fe66e73df622d130ef39289bde19e 100644
 --- a/codex-rs/core/src/realtime_conversation.rs
 +++ b/codex-rs/core/src/realtime_conversation.rs
-@@ -144,10 +144,10 @@ struct RealtimeHandoffAdmission {
+@@ -212,10 +212,10 @@ struct RealtimeHandoffAdmission {
  }
- 
+
  impl RealtimeHandoffAdmission {
 -    fn new() -> Self {
 +    fn new(dictation: bool) -> Self {
@@ -116,18 +116,18 @@ index 9195883..9c54b58 100644
              gate: Semaphore::new(1),
 -            retired: AtomicBool::new(false),
 +            retired: AtomicBool::new(dictation),
+             closure_failed: AtomicBool::new(false),
          }
      }
- 
-@@ -568,6 +568,7 @@ impl RealtimeAttachmentControl {
+@@ -657,6 +657,7 @@ impl RealtimeAttachmentControl {
  }
- 
+
  struct RealtimeStart {
 +    dictation: bool,
      attachment_control: RealtimeAttachmentControl,
      sideband: Option<codex_protocol::protocol::RealtimeSidebandTransport>,
      api_provider: ApiProvider,
-@@ -692,6 +693,7 @@ impl RealtimeConversationManager {
+@@ -911,6 +912,7 @@ impl RealtimeConversationManager {
      ) -> CodexResult<RealtimeStartOutput> {
          let session_id = start.session_config.session_id.clone();
          let RealtimeStart {
@@ -135,16 +135,16 @@ index 9195883..9c54b58 100644
              attachment_control,
              sideband,
              auth_context,
-@@ -733,7 +735,7 @@ impl RealtimeConversationManager {
+@@ -952,7 +954,7 @@ impl RealtimeConversationManager {
          let (transcript_tail_tx, transcript_tail_rx) = async_channel::bounded::<String>(1);
- 
+
          let realtime_active = Arc::new(AtomicBool::new(true));
 -        let route_handoffs = Arc::new(RealtimeHandoffAdmission::new());
 +        let route_handoffs = Arc::new(RealtimeHandoffAdmission::new(dictation));
          let stop_token = CancellationToken::new();
          let handoff = RealtimeHandoffState {
              output_tx: handoff_output_tx,
-@@ -903,8 +905,8 @@ impl RealtimeConversationManager {
+@@ -1133,8 +1135,8 @@ impl RealtimeConversationManager {
                  // Publication commits success; later cancellation must preserve
                  // residency until the caller projects the Started event.
                  state.conversation = Some(conversation);
@@ -155,10 +155,18 @@ index 9195883..9c54b58 100644
                  None
              }
          };
-@@ -1903,10 +1905,12 @@ async fn handle_start_inner(
-         transport,
-     } = prepared_start;
-     info!("starting realtime conversation");
+@@ -2134,6 +2136,7 @@ async fn handle_start_inner(
+         ConversationStartTransport::ExistingCall {
+             call_id,
+             sideband_base_url: Some(url),
++            ..
+         } if attachment_control.options.attest_realtime_origin
+             && sideband.is_none()
+             && !url.trim().is_empty() =>
+@@ -2142,10 +2145,12 @@ async fn handle_start_inner(
+         }
+         _ => None,
+     };
 -    let (sdp, existing_call_id) = match transport {
 -        ConversationStartTransport::Websocket => (None, None),
 -        ConversationStartTransport::Webrtc { sdp } => (Some(sdp), None),
@@ -172,7 +180,7 @@ index 9195883..9c54b58 100644
      };
      let mode_instructions = RealtimeModeInstructions {
          start: realtime_start_instructions,
-@@ -1914,6 +1918,7 @@ async fn handle_start_inner(
+@@ -2153,6 +2158,7 @@ async fn handle_start_inner(
      };
      let event_parser = session_config.event_parser;
      let start = RealtimeStart {
@@ -181,10 +189,10 @@ index 9195883..9c54b58 100644
          sideband,
          auth_context,
 diff --git a/codex-rs/core/src/realtime_conversation_tests.rs b/codex-rs/core/src/realtime_conversation_tests.rs
-index 7d0cd90..24cd9ca 100644
+index 6b2a6aeda611267da0025dabf82a19915a0f26e0..bdc945f66fb535b0a8bb499459e1216d4f9336f1 100644
 --- a/codex-rs/core/src/realtime_conversation_tests.rs
 +++ b/codex-rs/core/src/realtime_conversation_tests.rs
-@@ -272,7 +272,7 @@ async fn natural_close_finishes_before_successor_and_ignores_old_identity() {
+@@ -271,7 +271,7 @@ async fn natural_close_finishes_before_successor_and_ignores_old_identity() {
          input_task,
          fanout_task: None,
          realtime_active: identity,
@@ -193,7 +201,7 @@ index 7d0cd90..24cd9ca 100644
          stop_token,
      };
      sess.conversation.state.lock().await.conversation = Some(connection(
-@@ -722,3 +722,17 @@ fn realtime_headers_keep_realtime_and_voice_session_ids_distinct() {
+@@ -723,3 +723,17 @@ fn realtime_headers_keep_realtime_and_voice_session_ids_distinct() {
          Some("voice_session_1")
      );
  }
@@ -212,10 +220,10 @@ index 7d0cd90..24cd9ca 100644
 +    );
 +}
 diff --git a/codex-rs/core/tests/suite/realtime_attachment.rs b/codex-rs/core/tests/suite/realtime_attachment.rs
-index 444428e..d0a64cb 100644
+index fd7bf3d0fd28bf33cc14a6b43b9c8c8e37ccfbf2..798f7d824a25680024c7850bae74f0ea6c986687 100644
 --- a/codex-rs/core/tests/suite/realtime_attachment.rs
 +++ b/codex-rs/core/tests/suite/realtime_attachment.rs
-@@ -349,6 +349,7 @@ fn params(session: &str, url: &str) -> ConversationStartParams {
+@@ -1408,6 +1408,7 @@ fn params(session: &str, url: &str) -> ConversationStartParams {
          realtime_session_id: Some(session.to_owned()),
          voice_session_id: None,
          transport: Some(ConversationStartTransport::ExistingCall {
@@ -224,19 +232,19 @@ index 444428e..d0a64cb 100644
              sideband_base_url: Some(url.to_owned()),
          }),
 diff --git a/codex-rs/core/tests/suite/realtime_conversation.rs b/codex-rs/core/tests/suite/realtime_conversation.rs
-index 8cc7191..6984423 100644
+index d76347c0f156962fc69cd0c87bb4772ceff11ad9..762bfe7b271e92ad3edfcf02327d369198b66c5d 100644
 --- a/codex-rs/core/tests/suite/realtime_conversation.rs
 +++ b/codex-rs/core/tests/suite/realtime_conversation.rs
-@@ -674,7 +674,7 @@ async fn conversation_start_defaults_to_v2_and_gpt_realtime_1_5() -> Result<()>
+@@ -665,7 +665,7 @@ async fn conversation_start_defaults_to_v2_and_gpt_realtime_1_5() -> Result<()>
  }
- 
+
  #[test_matrix(
 -    [ConversationStartTransport::Websocket, ConversationStartTransport::ExistingCall { call_id: "rtc_existing".to_string(), sideband_base_url: None }],
 +    [ConversationStartTransport::Websocket, ConversationStartTransport::ExistingCall { dictation: false, call_id: "rtc_existing".to_string(), sideband_base_url: None }],
      [None, Some(ThreadSource::User)]
  )]
  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-@@ -1265,12 +1265,14 @@ async fn conversation_webrtc_live_reconnects_sideband_after_unclean_disconnect(
+@@ -1209,12 +1209,14 @@ async fn conversation_webrtc_live_reconnects_sideband_after_unclean_disconnect(
          },
          SidebandReconnectTransport::ExistingCallConfiguredEndpoint => {
              ConversationStartTransport::ExistingCall {
@@ -251,19 +259,19 @@ index 8cc7191..6984423 100644
                  call_id: "rtc_reconnect".to_string(),
                  sideband_base_url: Some(realtime_ws_base_url),
              }
-@@ -1938,6 +1940,7 @@ async fn conversation_existing_call_stop_closes_only_observer_transport(
-             realtime_session_id: None,
-             voice_session_id: None,
+@@ -1743,6 +1745,7 @@ async fn conversation_existing_call_stop_closes_only_observer_transport(
+             include_startup_context: false,
+             prompt: None,
              transport: Some(ConversationStartTransport::ExistingCall {
 +                dictation: false,
                  call_id: "rtc_frontend_owned".to_string(),
                  sideband_base_url: None,
              }),
 diff --git a/codex-rs/core/tests/suite/realtime_sideband_endpoint.rs b/codex-rs/core/tests/suite/realtime_sideband_endpoint.rs
-index a2b4940..8728e0e 100644
+index 059d0a461e1a24bfa02c2aadb7951c49c96dc977..a79472badd233ecf5f903c34a43555ffeef705ea 100644
 --- a/codex-rs/core/tests/suite/realtime_sideband_endpoint.rs
 +++ b/codex-rs/core/tests/suite/realtime_sideband_endpoint.rs
-@@ -89,6 +89,7 @@ async fn existing_call_uses_selected_endpoint_and_runtime_auth(
+@@ -447,6 +447,7 @@ async fn existing_call_uses_selected_endpoint_and_runtime_auth(
              realtime_session_id: None,
              voice_session_id: None,
              transport: Some(ConversationStartTransport::ExistingCall {
@@ -272,10 +280,10 @@ index a2b4940..8728e0e 100644
                  sideband_base_url: match selection {
                      EndpointSelection::Configured | EndpointSelection::Revoked => None,
 diff --git a/codex-rs/protocol/src/conversation_start_params_tests.rs b/codex-rs/protocol/src/conversation_start_params_tests.rs
-index d0ea1e0..45b1c23 100644
+index 1a18cb91fb6fddfdb9e41ceed5830bb2c9317433..f80d1f3d6dc293a2af0d030c204fda6eb675ef21 100644
 --- a/codex-rs/protocol/src/conversation_start_params_tests.rs
 +++ b/codex-rs/protocol/src/conversation_start_params_tests.rs
-@@ -36,6 +36,7 @@ fn realtime_start_debug_redacts_text_and_transport() {
+@@ -35,6 +35,7 @@ fn realtime_start_debug_redacts_text_and_transport() {
      };
      for transport in [
          ConversationStartTransport::ExistingCall {
@@ -284,10 +292,10 @@ index d0ea1e0..45b1c23 100644
              sideband_base_url: Some(format!("wss://example.test/?token={secret}")),
          },
 diff --git a/codex-rs/protocol/src/protocol.rs b/codex-rs/protocol/src/protocol.rs
-index 8d4b3fe..5cc1367 100644
+index d650018dc98dcc6289479f8f37649818849dbf7c..432343c7af23a2f25976161d9603ae8f7678542f 100644
 --- a/codex-rs/protocol/src/protocol.rs
 +++ b/codex-rs/protocol/src/protocol.rs
-@@ -263,6 +263,7 @@ pub enum ConversationStartTransport {
+@@ -283,6 +283,7 @@ pub enum ConversationStartTransport {
      },
      ExistingCall {
          call_id: String,
@@ -296,15 +304,16 @@ index 8d4b3fe..5cc1367 100644
          /// This is an in-process override, not a client-supplied API parameter.
          /// `None` uses the configured endpoint or the default public API.
 diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
-index 9e73ea4..83f2c0e 100644
+index 6d656134db9267f9b0094ce2bde72df1c0320436..c29af5f5214927ac2d74cd7bef16d14be85ef28e 100644
 --- a/codex-rs/tui/src/app.rs
 +++ b/codex-rs/tui/src/app.rs
-@@ -1192,7 +1192,19 @@ impl App {
+@@ -1372,8 +1372,19 @@ impl App {
              && self.keymap.chat.toggle_voice_mute.is_pressed(*key_event)
          {
              if !self.chat_widget.handle_startup_submission_key(*key_event) {
--                self.control_voice(crate::app_event::VoiceControl::Mute);
-+                self.control_voice(crate::app_event::VoiceControl::DictateOrMute);
+-                self.control_voice(crate::app_event::VoiceControl::Mute)
+-                    .await;
++                self.control_voice(crate::app_event::VoiceControl::DictateOrMute).await;
 +            }
 +            return Ok(AppRunControl::Continue);
 +        }
@@ -316,48 +325,28 @@ index 9e73ea4..83f2c0e 100644
 +            && self.keymap.chat.toggle_voice_speaker_mute.is_pressed(*key)
 +        {
 +            if !self.chat_widget.handle_startup_submission_key(*key) {
-+                self.control_voice(crate::app_event::VoiceControl::MuteSpeaker);
++                self.control_voice(crate::app_event::VoiceControl::MuteSpeaker).await;
              }
              return Ok(AppRunControl::Continue);
          }
 diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
-index 8737ac9..4f159b0 100644
+index 0d43e142c7023b5a216fc0dd7aa5c4a38331f395..103af4d73638e4075dd5d2f1a2d7fd814c64d637 100644
 --- a/codex-rs/tui/src/app/event_dispatch.rs
 +++ b/codex-rs/tui/src/app/event_dispatch.rs
-@@ -2481,7 +2481,7 @@ impl App {
-                     let result = match result {
+@@ -2612,7 +2612,7 @@ impl App {
                          Ok(call) => {
                              owner.accept_realtime_call(call.answer_sdp);
--                            app_server.thread_realtime_start(thread_id, call.call_id).await
-+                            app_server.thread_realtime_start(thread_id, call.call_id, owner.realtime_dictation_active()).await
+                             app_server
+-                                .thread_realtime_start(thread_id, call.call_id, call.voice_session_id)
++                                .thread_realtime_start(thread_id, call.call_id, call.voice_session_id, owner.realtime_dictation_active())
+                                 .await
                          }
                          Err(error) => Err(error),
-                     };
-@@ -4115,6 +4115,9 @@ impl App {
-                 self.cancel_pending_key_chord();
-                 self.local_settings.tui.keymap = keymap_config.clone();
-                 self.keymap = runtime_keymap.clone();
-+                if let Some(owner) = self.background_voice.as_mut() {
-+                    owner.apply_keymap_update(keymap_config.clone(), &runtime_keymap);
-+                }
-                 self.chat_widget
-                     .apply_keymap_update(keymap_config, &runtime_keymap);
-                 self.sync_side_thread_ui();
-@@ -4176,6 +4179,9 @@ impl App {
-                 self.cancel_pending_key_chord();
-                 self.local_settings.tui.keymap = keymap_config.clone();
-                 self.keymap = runtime_keymap.clone();
-+                if let Some(owner) = self.background_voice.as_mut() {
-+                    owner.apply_keymap_update(keymap_config.clone(), &runtime_keymap);
-+                }
-                 self.chat_widget
-                     .apply_keymap_update(keymap_config, &runtime_keymap);
-                 self.sync_side_thread_ui();
 diff --git a/codex-rs/tui/src/app/input.rs b/codex-rs/tui/src/app/input.rs
-index 6968ef6..93c9ff9 100644
+index a05a09d846b428dfde82ff11d57ec7df4d34f7f3..2d21194f5d4b25a216ebc0b0f69f02b7d7f92754 100644
 --- a/codex-rs/tui/src/app/input.rs
 +++ b/codex-rs/tui/src/app/input.rs
-@@ -307,7 +307,8 @@ impl App {
+@@ -411,7 +411,8 @@ impl App {
              return KeymapContextSet::browsing().with_voice_toggle(&self.keymap);
          }
          let voice_available = self.chat_widget.realtime_microphone_shortcut_available()
@@ -367,7 +356,7 @@ index 6968ef6..93c9ff9 100644
          let contexts = self.chat_widget.keymap_contexts();
          let contexts = if self.chat_widget.no_modal_or_popup_active() {
              let contexts = contexts
-@@ -318,10 +319,18 @@ impl App {
+@@ -430,10 +431,18 @@ impl App {
              } else {
                  contexts
              };
@@ -388,28 +377,28 @@ index 6968ef6..93c9ff9 100644
          } else {
              contexts
 diff --git a/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs b/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs
-index dbc2770..45d0d20 100644
+index ad396ceed0dce78a1067351e106ab266e91f3a47..c43523c5c7579a9135cccd2527d118eb6738cfdc 100644
 --- a/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs
 +++ b/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs
-@@ -135,11 +135,12 @@ async fn delegated_core_events_keep_private_output_hidden_and_deliver_final_spee
-         &thread,
-         "v=offer\r\n".to_string(),
-         codex_protocol::protocol::RealtimeVoicesList::builtin().default_v1,
-+        /*dictation*/ false,
-     )
-     .await?;
+@@ -154,11 +154,11 @@ async fn delegated_core_events_keep_private_output_hidden_and_deliver_final_spee
+         .await?;
+     let call = app
+         .realtime_call_client
+-        .create(&app.config, &thread, "v=offer\r\n".to_string())
++        .create(&app.config, &thread, "v=offer\r\n".to_string(), false)
+         .await?;
      assert_eq!(String::from(call.answer_sdp), "v=answer\r\n");
      app_server
--        .thread_realtime_start(thread_id, call.call_id)
-+        .thread_realtime_start(thread_id, call.call_id, /*dictation*/ false)
+-        .thread_realtime_start(thread_id, call.call_id, call.voice_session_id)
++        .thread_realtime_start(thread_id, call.call_id, call.voice_session_id, false)
          .await?;
      // The sideband fixture sends its delegation after the first outbound request.
      app_server
 diff --git a/codex-rs/tui/src/app/tests/realtime_requests.rs b/codex-rs/tui/src/app/tests/realtime_requests.rs
-index 67c97e4..7184568 100644
+index ca9fca5deeb88969d0a977dc2192938ba420484b..ed964323a29c284d2124122f04dfa4e5f2479d5f 100644
 --- a/codex-rs/tui/src/app/tests/realtime_requests.rs
 +++ b/codex-rs/tui/src/app/tests/realtime_requests.rs
-@@ -516,6 +516,18 @@ async fn switching_agent_threads_preserves_backend_voice_and_routes_pending_spee
+@@ -574,6 +574,18 @@ async fn switching_agent_threads_preserves_backend_voice_and_routes_pending_spee
      assert_eq!(app.chat_widget.thread_id(), Some(target));
      // The newer user caption interrupted this queued answer, even across navigation.
      assert!(recorded_params(&requests, "thread/realtime/appendSpeech").is_empty());
@@ -429,33 +418,32 @@ index 67c97e4..7184568 100644
          &mut tui,
          &mut app_server,
 diff --git a/codex-rs/tui/src/app/thread_routing.rs b/codex-rs/tui/src/app/thread_routing.rs
-index abe4441..eea0ce3 100644
+index 2489ac04f9f5f227b18dec2980ccb13bfe88bc76..f2d7ca4f3c1d634025669bbdc0e4ffd61ac11348 100644
 --- a/codex-rs/tui/src/app/thread_routing.rs
 +++ b/codex-rs/tui/src/app/thread_routing.rs
-@@ -908,6 +908,7 @@ impl App {
+@@ -939,6 +939,7 @@ impl App {
                  {
                      return Ok(true);
                  }
-+                let dictation = self.chat_widget.realtime_dictation_active();
-                 let registration = self.chat_widget.begin_call_negotiation();
++                let dictation = widget.realtime_dictation_active();
+                 let registration = widget.begin_call_negotiation();
                  let mut server = app_server.request_view();
                  let config = self.config.clone();
-@@ -923,7 +924,8 @@ impl App {
+@@ -950,7 +951,7 @@ impl App {
                          let thread = server
                              .thread_read(thread_id, /*include_turns*/ false)
                              .await?;
--                        crate::realtime_call::create(&config, &thread, offer, voice).await
-+                        crate::realtime_call::create(&config, &thread, offer, voice, dictation)
-+                            .await
+-                        call_client.create(&config, &thread, offer).await
++                        call_client.create(&config, &thread, offer, dictation).await
                      };
                      if let Ok(result) = futures::future::Abortable::new(create, registration).await
                      {
 diff --git a/codex-rs/tui/src/app/voice_owner.rs b/codex-rs/tui/src/app/voice_owner.rs
-index 3b0af9f..3b8f587 100644
+index c119852a5fb986ba76b7c5301422578c0cd4c1d2..f0c74fd84398d8be24b164e759cd4cf77417f2c5 100644
 --- a/codex-rs/tui/src/app/voice_owner.rs
 +++ b/codex-rs/tui/src/app/voice_owner.rs
-@@ -7,6 +7,10 @@ use crate::app_event::VoiceControl;
- 
+@@ -76,6 +76,10 @@ impl ThreadViews {
+
  impl App {
      pub(super) fn voice_owner_thread_id(&self) -> Option<ThreadId> {
 +        self.voice_owner().and_then(ChatWidget::thread_id)
@@ -465,15 +453,15 @@ index 3b0af9f..3b8f587 100644
          self.background_voice
              .as_deref()
              .filter(|owner| owner.realtime_conversation_is_running())
-@@ -15,7 +19,6 @@ impl App {
+@@ -84,7 +88,6 @@ impl App {
                      .realtime_conversation_is_running()
                      .then_some(&self.chat_widget)
              })
 -            .and_then(ChatWidget::thread_id)
      }
- 
+
      pub(super) async fn stop_voice_for_removed_thread(
-@@ -55,12 +58,18 @@ impl App {
+@@ -131,7 +134,10 @@ impl App {
              match control {
                  VoiceControl::Toggle => owner.toggle_realtime_conversation(),
                  VoiceControl::Stop => owner.stop_realtime_conversation(),
@@ -483,18 +471,23 @@ index 3b0af9f..3b8f587 100644
 +                    owner.toggle_realtime_microphone();
 +                }
              }
-         } else if matches!(control, VoiceControl::Toggle) && !self.reconnect.offline {
+         } else if matches!(control, VoiceControl::Toggle)
+             && !self.reconnect.offline
+@@ -140,6 +146,12 @@ impl App {
              // Preserve the ended owner's transcript before allowing another call.
              self.retire_background_voice();
              self.chat_widget.toggle_realtime_conversation();
-+        } else if matches!(control, VoiceControl::DictateOrMute) && !self.reconnect.offline {
++        } else if matches!(control, VoiceControl::DictateOrMute)
++            && !self.reconnect.offline
++            && self.ensure_voice_account().await
++        {
 +            self.retire_background_voice();
 +            self.chat_widget.start_realtime_dictation();
          } else if matches!(control, VoiceControl::Mute) {
              self.chat_widget.toggle_realtime_microphone();
          }
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
-index 9c10c50..d24e033 100644
+index 7c99b08aa9b9e38238ecc5bc9fe67d87cc6d0f8f..d90e0f368f4885d92e907846448883a9760a60df 100644
 --- a/codex-rs/tui/src/app_event.rs
 +++ b/codex-rs/tui/src/app_event.rs
 @@ -84,6 +84,8 @@ pub(crate) enum VoiceControl {
@@ -504,24 +497,24 @@ index 9c10c50..d24e033 100644
 +    DictateOrMute,
 +    MuteSpeaker,
  }
- 
+
  /// Confirmed server lifecycle operations available from the agents dashboard.
 diff --git a/codex-rs/tui/src/app_server_session/realtime.rs b/codex-rs/tui/src/app_server_session/realtime.rs
-index 721dcdc..a84fb30 100644
+index 8b70206e64a1fb6cf48ec40e7520cda3f7948b21..ed2ffa1aca7086942c9f2e980d57819d02f7bd6b 100644
 --- a/codex-rs/tui/src/app_server_session/realtime.rs
 +++ b/codex-rs/tui/src/app_server_session/realtime.rs
-@@ -20,6 +20,7 @@ impl AppServerSession {
-         &mut self,
+@@ -22,6 +22,7 @@ impl AppServerSession {
          thread_id: ThreadId,
          call_id: String,
+         voice_session_id: Uuid,
 +        dictation: bool,
      ) -> Result<()> {
          let request_id = self.next_request_id();
          let _: ThreadRealtimeStartResponse = self
-@@ -45,9 +46,10 @@ impl AppServerSession {
+@@ -47,9 +48,10 @@ impl AppServerSession {
                      prompt: None,
-                     realtime_session_id: Some(thread_id.to_string()),
-                     voice_session_id: None,
+                     realtime_session_id: Some(call_id.clone()),
+                     voice_session_id: Some(voice_session_id.to_string()),
 -                    transport: Some(ThreadRealtimeStartTransport::ExistingCall {
 -                        // The TUI owns the peer connection and has already negotiated this call.
 -                        call_id,
@@ -531,12 +524,12 @@ index 721dcdc..a84fb30 100644
 +                        ThreadRealtimeStartTransport::ExistingCall { call_id }
                      }),
                      version: Some(RealtimeConversationVersion::V3),
-                     voice: None,
+                 },
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
-index 639eb39..93f5d2b 100644
+index ca166c3e891c33ce90410604bad125c5aa080d18..ec2438ebb8f263fe20ac1f4367c13f35467876e9 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
-@@ -826,6 +826,7 @@ impl ChatComposer {
+@@ -866,6 +866,7 @@ impl ChatComposer {
                  reasoning_up_key: default_keymap
                      .primary_hint(KeymapContext::Chat, "increase_reasoning_effort"),
                  toggle_voice_key: default_keymap.primary_hint(KeymapContext::Chat, "toggle_voice"),
@@ -544,19 +537,30 @@ index 639eb39..93f5d2b 100644
              }),
              has_focus: has_input_focus,
              frame_requester: None,
-@@ -1132,6 +1133,7 @@ impl ChatComposer {
+@@ -1190,6 +1191,7 @@ impl ChatComposer {
          self.footer.reasoning_up_key =
              keymap.primary_hint(KeymapContext::Chat, "increase_reasoning_effort");
          self.footer.toggle_voice_key = keymap.primary_hint(KeymapContext::Chat, "toggle_voice");
 +        self.footer.dictate_key = keymap.primary_hint(KeymapContext::Chat, "toggle_voice_mute");
      }
- 
-     /// Return the contexts whose handlers can consume the next composer key.
+
+     pub(crate) fn cancel_vim_count(&mut self) {
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/footer_state.rs b/codex-rs/tui/src/bottom_pane/chat_composer/footer_state.rs
-index c7a70df..bb34d97 100644
+index 3867275e0f1769d57362c7a34240a2f65061db21..362df5b5681d34459ed81415e4e131156d95fa87 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer/footer_state.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer/footer_state.rs
-@@ -136,6 +136,12 @@ impl super::ChatComposer {
+@@ -103,8 +103,9 @@ pub(crate) struct ComposerRenderOptions<'a> {
+
+ impl super::ChatComposer {
+     pub(super) fn footer_props(&self) -> FooterProps {
++        let mode = self.footer_mode();
+         FooterProps {
+-            mode: self.footer_mode(),
++            mode,
+             esc_backtrack_hint: self.footer.esc_backtrack_hint,
+             is_task_running: self.is_task_running,
+             queue_submissions: self.queue_submissions,
+@@ -132,6 +133,12 @@ impl super::ChatComposer {
                      .footer
                      .toggle_voice_key
                      .filter(|_| self.voice_command_enabled && !self.side_conversation_active),
@@ -569,38 +573,36 @@ index c7a70df..bb34d97 100644
              },
              active_agent_label: self.footer.active_agent_label.clone(),
          }
-@@ -402,6 +408,7 @@ pub(super) struct FooterState {
+@@ -431,6 +438,7 @@ pub(super) struct FooterState {
      pub(super) reasoning_down_key: Option<ShortcutHint>,
      pub(super) reasoning_up_key: Option<ShortcutHint>,
      pub(super) toggle_voice_key: Option<ShortcutHint>,
 +    pub(super) dictate_key: Option<ShortcutHint>,
  }
- 
+
  #[derive(Clone, Debug)]
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/passive_hints.rs b/codex-rs/tui/src/bottom_pane/chat_composer/passive_hints.rs
-index 4aac82f..9f8b552 100644
+index be7f03b43561a7b1a99417852d0d1e93bc7de08f..548f04ebccda0c378132a0a426b697482fd56e6d 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer/passive_hints.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer/passive_hints.rs
-@@ -17,6 +17,8 @@ use ratatui::style::Styled;
+@@ -18,6 +18,8 @@ use ratatui::style::Styled;
  enum Kind {
      Agents,
      Shortcuts,
 +    Dictation,
 +    VoiceShortcut,
      Action,
+     Interrupt,
      Side,
-     SideNav,
-@@ -38,12 +40,20 @@ impl Kind {
-     }
- 
+@@ -42,13 +44,18 @@ impl Kind {
      fn left(self) -> bool {
--        matches!(self, Agents | Shortcuts | Action | Side | SideNav)
-+        matches!(
-+            self,
-+            Agents | Shortcuts | Dictation | VoiceShortcut | Action | Side | SideNav
-+        )
+         matches!(
+             self,
+-            Agents | Shortcuts | Action | Interrupt | Side | SideNav
++            Agents | Shortcuts | Dictation | VoiceShortcut | Action | Interrupt | Side | SideNav
+         )
      }
- 
+
      fn row(self, two_rows: bool) -> usize {
          usize::from(
 -            two_rows && !self.is_input_mode() && !matches!(self, Agents | Shortcuts | SideNav),
@@ -613,7 +615,7 @@ index 4aac82f..9f8b552 100644
          )
      }
  }
-@@ -147,6 +157,8 @@ impl Hints {
+@@ -152,6 +159,8 @@ impl Hints {
              (Action, Some(1)),
              (Warning, Some(2)),
              (Agents, None),
@@ -622,32 +624,17 @@ index 4aac82f..9f8b552 100644
          ] {
              if p[kind.row(two)].width() <= width {
                  continue;
-@@ -176,8 +188,21 @@ impl Hints {
-             }
+@@ -182,7 +191,7 @@ impl Hints {
          }
          for kind in [
--            Action, Side, Shell, Vim, Plan, Goal, Ide, Warning, Context, SideNav, AgentName,
--            Agents, Shortcuts,
-+            Action,
-+            Side,
-+            Shell,
-+            Vim,
-+            Plan,
-+            Goal,
-+            Ide,
-+            Warning,
-+            Context,
-+            SideNav,
-+            AgentName,
-+            Agents,
-+            Dictation,
-+            VoiceShortcut,
-+            Shortcuts,
+             Action, Side, Shell, Vim, Plan, Interrupt, Goal, Ide, Warning, Context, SideNav,
+-            AgentName, Agents, Shortcuts,
++            AgentName, Agents, Dictation, VoiceShortcut, Shortcuts,
          ] {
              if !overflow[kind.row(two)] {
                  continue;
-@@ -326,6 +351,15 @@ impl ChatComposer {
-             if let Some(key) = self.footer.toggle_shortcuts_key {
+@@ -363,6 +372,15 @@ impl ChatComposer {
+             } else if empty && let Some(key) = self.footer.toggle_shortcuts_key {
                  hints.add(Shortcuts, [shortcut(key, " for shortcuts")]);
              }
 +            let key_hints = self.footer_props().key_hints;
@@ -663,13 +650,13 @@ index 4aac82f..9f8b552 100644
          let show_warning = self.show_warning_notice(options);
          if !self.footer.status_line_enabled
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs b/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs
-index df7cec2..0061718 100644
+index 8fa9b10e2f90b56c3e61aa21e25ec6bfe176468e..9c2d970dcbdc4e1cc92584a720a3f0abe638c366 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs
-@@ -12,6 +12,34 @@ use crate::bottom_pane::paste_burst::FlushResult;
- use crate::bottom_pane::textarea::EditTarget;
- 
- impl ChatComposer {
+@@ -83,6 +83,34 @@ impl ChatComposer {
+         }
+     }
+
 +    pub(in crate::bottom_pane) fn append_dictation(&mut self, text: &str, new_segment: bool) {
 +        self.flush_pending_input();
 +        let current = self.draft.textarea.text();
@@ -702,10 +689,10 @@ index df7cec2..0061718 100644
          self.insert_str_at_target(
              self.draft.textarea.edit_target(),
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/snapshot_tests.rs b/codex-rs/tui/src/bottom_pane/chat_composer/snapshot_tests.rs
-index f15a360..3e43bb3 100644
+index 3ea827e2ffb93995d160c66680d682af258c5a5d..643386988ed2580d77ba0ee59698b8f69438e2e8 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer/snapshot_tests.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer/snapshot_tests.rs
-@@ -108,9 +108,13 @@ fn draft_and_voice_composer_snapshots() {
+@@ -160,9 +160,13 @@ fn draft_and_voice_composer_snapshots() {
                      composer.set_voice_strip(
                          Some(VoiceStripState {
                              mute_hint: None,
@@ -719,7 +706,7 @@ index f15a360..3e43bb3 100644
                              microphone_history: vec![0, 37, 73, 110, 146, 255],
                              speaker_history: vec![255, 146, 110, 73, 37, 0],
                              activity: "listening",
-@@ -155,3 +159,37 @@ fn draft_and_voice_composer_snapshots() {
+@@ -207,3 +211,37 @@ fn draft_and_voice_composer_snapshots() {
          },
      );
  }
@@ -758,18 +745,18 @@ index f15a360..3e43bb3 100644
 +    assert_eq!(composer.footer_props().key_hints.dictate, None);
 +}
 diff --git a/codex-rs/tui/src/bottom_pane/footer.rs b/codex-rs/tui/src/bottom_pane/footer.rs
-index 5cbcdfb..45a441d 100644
+index 9cca8cc9b3068e333c2c338ab19a3ef56298caf0..6fc7248f69017b6f77da0e88076883c86754ea4e 100644
 --- a/codex-rs/tui/src/bottom_pane/footer.rs
 +++ b/codex-rs/tui/src/bottom_pane/footer.rs
-@@ -106,6 +106,7 @@ pub(crate) struct FooterKeyHints {
+@@ -105,6 +105,7 @@ pub(crate) struct FooterKeyHints {
      pub(crate) reasoning_down: Option<ShortcutHint>,
      pub(crate) reasoning_up: Option<ShortcutHint>,
      pub(crate) toggle_voice: Option<ShortcutHint>,
 +    pub(crate) dictate: Option<ShortcutHint>,
  }
- 
+
  impl FooterKeyHints {
-@@ -125,6 +126,7 @@ impl FooterKeyHints {
+@@ -128,6 +129,7 @@ impl FooterKeyHints {
              reasoning_down: Some(key_hint::alt(KeyCode::Char(',')).into()),
              reasoning_up: Some(key_hint::alt(KeyCode::Char('.')).into()),
              toggle_voice: Some(key_hint::plain(KeyCode::F(8)).into()),
@@ -777,7 +764,7 @@ index 5cbcdfb..45a441d 100644
          }
      }
  }
-@@ -317,6 +319,13 @@ fn left_side_line(
+@@ -320,6 +322,13 @@ fn left_side_line(
                  line.extend(key.spans());
                  line.push_span(" for shortcuts".set_style(secondary_text_style()));
              }
@@ -792,13 +779,13 @@ index 5cbcdfb..45a441d 100644
          SummaryHintKind::QueueMessage => {
              if let Some(key) = key_hints.queue {
 diff --git a/codex-rs/tui/src/bottom_pane/mod.rs b/codex-rs/tui/src/bottom_pane/mod.rs
-index 7daed69..e7ab853 100644
+index 32561ba605d08fcb37053d0a3d032e89b778dbc7..437d7d2912e7085cdc86a4b95529bf9cf10685ce 100644
 --- a/codex-rs/tui/src/bottom_pane/mod.rs
 +++ b/codex-rs/tui/src/bottom_pane/mod.rs
-@@ -1251,6 +1251,16 @@ impl BottomPane {
+@@ -1352,6 +1352,16 @@ impl BottomPane {
          self.request_redraw();
      }
- 
+
 +    pub(crate) fn append_dictation(&mut self, text: &str, new_segment: bool) {
 +        self.composer.append_dictation(text, new_segment);
 +        self.request_redraw();
@@ -813,7 +800,7 @@ index 7daed69..e7ab853 100644
      pub(crate) fn composer_text(&self) -> String {
          self.composer.current_text()
 diff --git a/codex-rs/tui/src/bottom_pane/voice_strip.rs b/codex-rs/tui/src/bottom_pane/voice_strip.rs
-index 5e3aa75..b56c5b4 100644
+index 5e3aa75f543196deb45655145d22889ba2f8fbcf..b56c5b4b10d07d0193208fd2ac195a397d6b7e7a 100644
 --- a/codex-rs/tui/src/bottom_pane/voice_strip.rs
 +++ b/codex-rs/tui/src/bottom_pane/voice_strip.rs
 @@ -28,9 +28,13 @@ pub(crate) enum VoiceStripPhase {
@@ -939,7 +926,7 @@ index 5e3aa75..b56c5b4 100644
          if !self.state.animations || area.height < 2 {
              return;
 diff --git a/codex-rs/tui/src/bottom_pane/voice_strip_tests.rs b/codex-rs/tui/src/bottom_pane/voice_strip_tests.rs
-index 208544c..0b69ba0 100644
+index 208544c86fc26bb2ad839c4e755597a28eb45caa..0b69ba08043fb2d9ae5a10619c7e34f7460666cc 100644
 --- a/codex-rs/tui/src/bottom_pane/voice_strip_tests.rs
 +++ b/codex-rs/tui/src/bottom_pane/voice_strip_tests.rs
 @@ -11,9 +11,15 @@ fn active_strip() -> VoiceStrip {
@@ -1078,13 +1065,13 @@ index 208544c..0b69ba0 100644
 +    }
  }
 diff --git a/codex-rs/tui/src/chatwidget/input_flow.rs b/codex-rs/tui/src/chatwidget/input_flow.rs
-index f4fa6ce..9cbb65c 100644
+index a9bb5c4705276a05d4545e567ac5dd4b3cd8c0ad..e7704ace335ce049b6cb81c8dd31eabdc6f9a4df 100644
 --- a/codex-rs/tui/src/chatwidget/input_flow.rs
 +++ b/codex-rs/tui/src/chatwidget/input_flow.rs
-@@ -23,6 +23,12 @@ impl ChatWidget {
-         input_result: InputResult,
-         had_modal_or_popup: bool,
-     ) {
+@@ -96,6 +96,12 @@ impl ChatWidget {
+             }
+             return;
+         }
 +        if matches!(
 +            input_result,
 +            InputResult::Submitted { .. } | InputResult::Queued { .. }
@@ -1095,13 +1082,13 @@ index f4fa6ce..9cbb65c 100644
              // Opening settings is not a request to leave the current reading anchor.
              // Inline commands still follow so their output (including usage errors) is visible.
 diff --git a/codex-rs/tui/src/chatwidget/realtime.rs b/codex-rs/tui/src/chatwidget/realtime.rs
-index cdffddc..bea843d 100644
+index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed27288bd79038 100644
 --- a/codex-rs/tui/src/chatwidget/realtime.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime.rs
 @@ -136,12 +136,46 @@ enum StartupRetry {
      Used,
  }
- 
+
 +fn dictation_prefix_end(text: &str, partial: &str) -> Option<usize> {
 +    if text.starts_with(partial) {
 +        return Some(partial.len());
@@ -1145,9 +1132,9 @@ index cdffddc..bea843d 100644
      attempt_id: u64,
      thread_id: Option<ThreadId>,
      pub(super) handle: Option<RealtimeWebrtcSessionHandle>,
-@@ -186,6 +219,10 @@ pub(super) struct RealtimeConversationUiState {
+@@ -186,6 +220,10 @@ pub(super) struct RealtimeConversationUiState {
  }
- 
+
  impl RealtimeConversationUiState {
 +    fn speaker_suppressed(&self) -> bool {
 +        self.dictation || self.speaker_muted || self.speaker_suppression_generation.is_some()
@@ -1156,9 +1143,9 @@ index cdffddc..bea843d 100644
      pub(super) fn live_transcript_cells(&self) -> impl Iterator<Item = &Box<dyn HistoryCell>> {
          // Keep the user above the reply even when their last packets interleave.
          let cells = if self.transcript_role.as_deref() == Some("user") {
-@@ -262,6 +299,22 @@ impl ChatWidget {
+@@ -271,6 +309,22 @@ impl ChatWidget {
      }
- 
+
      pub(crate) fn toggle_realtime_conversation(&mut self) {
 +        self.toggle_realtime_capture(false);
 +    }
@@ -1179,15 +1166,15 @@ index cdffddc..bea843d 100644
          if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping {
              self.realtime_conversation.startup_retry = StartupRetry::Used;
              self.add_info_message(
-@@ -309,6 +362,7 @@ impl ChatWidget {
- 
+@@ -318,6 +372,7 @@ impl ChatWidget {
+
          self.session_telemetry
              .counter("codex.voice.session.start", /*inc*/ 1, &[]);
 +        self.realtime_conversation.dictation = dictation;
          self.start_realtime_conversation(thread_id);
      }
- 
-@@ -444,6 +498,9 @@ impl ChatWidget {
+
+@@ -453,6 +508,9 @@ impl ChatWidget {
              self.on_realtime_error(message, cause);
              return;
          }
@@ -1197,7 +1184,7 @@ index cdffddc..bea843d 100644
          self.realtime_conversation.handle = Some(offer.handle);
          self.update_realtime_footer();
          self.refresh_terminal_title();
-@@ -605,10 +662,23 @@ impl ChatWidget {
+@@ -607,10 +665,23 @@ impl ChatWidget {
          self.update_realtime_footer();
          self.frame_requester
              .schedule_frame_in(MICROPHONE_METER_INTERVAL);
@@ -1223,12 +1210,12 @@ index cdffddc..bea843d 100644
 +            );
 +        }
      }
- 
+
      pub(crate) fn is_current_realtime_attempt(
-@@ -624,7 +694,18 @@ impl ChatWidget {
+@@ -626,7 +697,18 @@ impl ChatWidget {
              && self.realtime_conversation.latest_input_was_voice
      }
- 
+
 +    pub(super) fn note_dictation_draft_submitted(&mut self) {
 +        if self.realtime_conversation.dictation {
 +            // The transcript can finalize after Enter, even while the message is queued.
@@ -1244,9 +1231,9 @@ index cdffddc..bea843d 100644
          self.invalidate_realtime_voice_input();
          if self.realtime_conversation.phase == RealtimeConversationPhase::Active {
              self.realtime_conversation.pending_typed_input = Some(text.to_string());
-@@ -1315,6 +1396,40 @@ impl ChatWidget {
+@@ -1317,6 +1399,40 @@ impl ChatWidget {
      }
- 
+
      pub(super) fn on_realtime_transcript_delta(&mut self, role: String, delta: String) {
 +        if self.realtime_conversation.dictation {
 +            if role == "user"
@@ -1285,9 +1272,9 @@ index cdffddc..bea843d 100644
          if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive
              && !self.realtime_conversation.recover_late_transcripts
          {
-@@ -1458,6 +1570,68 @@ impl ChatWidget {
+@@ -1460,6 +1576,68 @@ impl ChatWidget {
      }
- 
+
      pub(super) fn on_realtime_transcript_done(&mut self, role: String, mut text: String) {
 +        if self.realtime_conversation.dictation {
 +            if role == "user"
@@ -1354,9 +1341,9 @@ index cdffddc..bea843d 100644
          if matches!(
              self.realtime_conversation.phase,
              RealtimeConversationPhase::Inactive | RealtimeConversationPhase::Stopping
-@@ -1688,6 +1849,12 @@ impl ChatWidget {
+@@ -1690,6 +1868,12 @@ impl ChatWidget {
      }
- 
+
      fn finish_realtime_partial_transcripts(&mut self) {
 +        if self.realtime_conversation.dictation {
 +            self.realtime_conversation.dictation_partial.clear();
@@ -1367,7 +1354,7 @@ index cdffddc..bea843d 100644
          if let Some((role, text)) = self.realtime_conversation.interleaved_transcript.take() {
              self.realtime_conversation.interleaved_transcript_cell = None;
              self.on_realtime_transcript_done(role, text);
-@@ -1756,10 +1922,22 @@ impl ChatWidget {
+@@ -1758,10 +1942,22 @@ impl ChatWidget {
          {
              self.record_realtime_failure(cause);
          }
@@ -1379,7 +1366,7 @@ index cdffddc..bea843d 100644
          self.stop_realtime_conversation();
          self.add_realtime_error(message);
      }
- 
+
 +    fn dictation_retry_hint(&self) -> String {
 +        self.chat_keymap.voice_mute_hint().map_or_else(
 +            || "Set a dictation shortcut in /keymap to restart.".into(),
@@ -1390,7 +1377,7 @@ index cdffddc..bea843d 100644
      pub(super) fn on_realtime_conversation_closed(&mut self, reason: Option<String>) {
          self.stop_if_session_locked();
          if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive {
-@@ -1775,6 +1953,10 @@ impl ChatWidget {
+@@ -1777,6 +1973,10 @@ impl ChatWidget {
              == RealtimeConversationPhase::Starting
              && self.realtime_conversation.startup_retry == StartupRetry::Available
              && reason.as_deref() == Some("transport_closed");
@@ -1401,7 +1388,7 @@ index cdffddc..bea843d 100644
          if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping
              && reason.as_deref() != Some("requested")
          {
-@@ -1785,8 +1967,10 @@ impl ChatWidget {
+@@ -1787,8 +1987,10 @@ impl ChatWidget {
          self.restore_all_undelivered_realtime_speech();
          self.finish_realtime_partial_transcripts();
          let muted = self.realtime_conversation.microphone_muted;
@@ -1413,7 +1400,7 @@ index cdffddc..bea843d 100644
              thread_id.filter(|id| Some(*id) == self.thread_id())
          } else {
              None
-@@ -1811,6 +1995,9 @@ impl ChatWidget {
+@@ -1813,6 +2015,9 @@ impl ChatWidget {
              // The old backend is closed. A late peer result belongs to its attempt ID.
              self.realtime_conversation.startup_retry = StartupRetry::Used;
              self.realtime_conversation.microphone_muted = muted;
@@ -1423,7 +1410,7 @@ index cdffddc..bea843d 100644
              if retry_after_early_close {
                  self.add_info_message(
                      "Voice connection closed during startup. Retrying once.".into(),
-@@ -1824,7 +2011,11 @@ impl ChatWidget {
+@@ -1826,7 +2031,11 @@ impl ChatWidget {
              && reason != "error"
              && !(failed && reason == "requested")
          {
@@ -1437,7 +1424,7 @@ index cdffddc..bea843d 100644
                  self.add_realtime_error(message);
              } else {
 diff --git a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
-index e299500..9222050 100644
+index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b413daf36a 100644
 --- a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
 @@ -28,6 +28,9 @@ impl ChatWidget {
@@ -1453,7 +1440,7 @@ index e299500..9222050 100644
 @@ -59,6 +62,19 @@ impl ChatWidget {
              }
      }
- 
+
 +    pub(crate) fn realtime_speaker_shortcut_available(&self) -> bool {
 +        !self.realtime_conversation.dictation && self.realtime_microphone_shortcut_available()
 +    }
@@ -1506,11 +1493,11 @@ index e299500..9222050 100644
          self.realtime_conversation.speaker_active_until = None;
 -        self.update_realtime_footer();
      }
- 
+
      pub(super) fn resume_realtime_speaker_for(&mut self, role: &str, text: &str) {
 @@ -252,7 +274,17 @@ impl ChatWidget {
          }
- 
+
          let activity = if self.realtime_conversation.phase == RealtimeConversationPhase::Starting {
 -            "connecting"
 +            if self.realtime_conversation.dictation_retry_used {
@@ -1539,7 +1526,7 @@ index e299500..9222050 100644
                  VoiceStripPhase::Active
              } else {
 diff --git a/codex-rs/tui/src/chatwidget/realtime/recording_controls_tests.rs b/codex-rs/tui/src/chatwidget/realtime/recording_controls_tests.rs
-index f0efff9..5c65e8b 100644
+index f0efff94d216efbd3fd902a773420d2e88206ffe..5c65e8bd382d3b3b68de90716e348791ba508a55 100644
 --- a/codex-rs/tui/src/chatwidget/realtime/recording_controls_tests.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime/recording_controls_tests.rs
 @@ -72,7 +72,7 @@ async fn voice_composer_preserves_normal_colors_across_microphone_states() {
@@ -1570,18 +1557,18 @@ index f0efff9..5c65e8b 100644
          Some(std::time::Instant::now() - super::super::INTERRUPTION_ACKNOWLEDGMENT);
      chat.realtime_conversation.speaker_active_until =
 @@ -605,15 +605,15 @@ async fn clipped_voice_composer_keeps_the_draft_and_cursor_visible() {
- 
+
      insta::assert_snapshot!(layouts.join("\n\n"), @"
      5 rows:
 -    voice ● listening     f9 mute     /voice stop
 +    voice ● listening           f9 mute   f8 stop
      › typed
- 
+
      6 rows:
 -    voice ● listening     f9 mute     /voice stop
 +    voice ● listening           f9 mute   f8 stop
      › typed
- 
+
      8 rows:
 -    voice ● listening     f9 mute     /voice stop
 +    voice ● listening           f9 mute   f8 stop
@@ -1589,7 +1576,7 @@ index f0efff9..5c65e8b 100644
      ");
  }
 diff --git a/codex-rs/tui/src/chatwidget/realtime/snapshots/codex_tui__chatwidget__realtime__tests__recording_controls_tests__voice_footer_renders_the_main_conversation_states.snap b/codex-rs/tui/src/chatwidget/realtime/snapshots/codex_tui__chatwidget__realtime__tests__recording_controls_tests__voice_footer_renders_the_main_conversation_states.snap
-index 473941e..b763134 100644
+index 473941e37e24451be2e1e6d97d879ba68212952e..b763134c54cfc11c7a0392748ed959ef154949dc 100644
 --- a/codex-rs/tui/src/chatwidget/realtime/snapshots/codex_tui__chatwidget__realtime__tests__recording_controls_tests__voice_footer_renders_the_main_conversation_states.snap
 +++ b/codex-rs/tui/src/chatwidget/realtime/snapshots/codex_tui__chatwidget__realtime__tests__recording_controls_tests__voice_footer_renders_the_main_conversation_states.snap
 @@ -3,7 +3,7 @@ source: tui/src/chatwidget/realtime/recording_controls_tests.rs
@@ -1598,62 +1585,62 @@ index 473941e..b763134 100644
  connecting:
 - voice ◌ connecting                                                 /voice stop
 + voice ◌ connecting                                                     f8 stop
- 
+
  › Ask Codex to do anything
- 
+
 @@ -11,7 +11,7 @@ connecting:
    ? for shortcuts
- 
+
  listening:
 - voice ● listening                                      f9 mute     /voice stop
 + voice ● listening                           f9 mute   f8 stop   f10 mute agent
     mic ▁▁▁▁▁▁  codex ▁▁▁▁▁▁
- 
+
  › Ask Codex to do anything
 @@ -20,7 +20,7 @@ listening:
    ? for shortcuts
- 
+
  speaking:
 - voice ● speaking                                       f9 mute     /voice stop
 + voice ● speaking                            f9 mute   f8 stop   f10 mute agent
     mic ▁▁▇▇▇▇  codex ▁▁████
- 
+
  › Ask Codex to do anything
 @@ -29,7 +29,7 @@ speaking:
    ? for shortcuts
- 
+
  muted:
 - voice ◌ muted                                          f9 unmute   /voice stop
 + voice ◌ muted                             f9 unmute   f8 stop   f10 mute agent
     mic ▁▁▁▁▁▁  codex ▁▁▇▇▇▇
- 
+
  › Ask Codex to do anything
 @@ -38,7 +38,7 @@ muted:
    ? for shortcuts
- 
+
  transcript:
 - voice ● speaking                                       f9 mute     /voice stop
 + voice ● speaking                            f9 mute   f8 stop   f10 mute agent
     mic ▁▁▄▄▄▄  codex ▁▁▄▄▄▄
- 
+
  › Ask Codex to do anything
 @@ -47,7 +47,7 @@ transcript:
    ? for shortcuts
- 
+
  interrupted:
 - voice ● heard                                          f9 mute     /voice stop
 + voice ● heard                               f9 mute   f8 stop   f10 mute agent
     mic ▁▁▄▄▄▄  codex ▁▁▄▄▄▄
- 
+
  › Ask Codex to do anything
 diff --git a/codex-rs/tui/src/chatwidget/realtime_tests/handoff_privacy.rs b/codex-rs/tui/src/chatwidget/realtime_tests/handoff_privacy.rs
-index 7a3b2a0..48204b0 100644
+index 7a3b2a04ec599d31d318cb5d58322a87f99528e6..531f37b9c20a797a63c417f5fc1663d485629f7f 100644
 --- a/codex-rs/tui/src/chatwidget/realtime_tests/handoff_privacy.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime_tests/handoff_privacy.rs
 @@ -29,6 +29,247 @@ fn complete_stale_handoff(chat: &mut ChatWidget, thread_id: ThreadId, question:
      );
  }
- 
+
 +#[tokio::test]
 +async fn dictated_fragments_append_to_a_single_draft_without_a_turn_or_speech() {
 +    let (mut chat, _sender, mut events, mut ops) = make_chatwidget_manual_with_sender().await;
@@ -1899,13 +1886,13 @@ index 7a3b2a0..48204b0 100644
  async fn typed_turn_remains_a_normal_text_response_while_voice_is_active() {
      let (mut chat, _sender, mut events, mut ops) = make_chatwidget_manual_with_sender().await;
 diff --git a/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs b/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs
-index 8ff6abc..b6a8baf 100644
+index 8ff6abc22136e467b0ac07ad445eb417a28cc2e9..b6a8baf44de789b670228ae56be7bba89e90a21f 100644
 --- a/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs
 @@ -264,6 +264,75 @@ async fn voice_becomes_active_only_after_backend_and_current_peer_are_ready() {
      );
  }
- 
+
 +#[tokio::test]
 +async fn dictation_restores_capture_once_without_losing_the_draft() {
 +    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1979,10 +1966,10 @@ index 8ff6abc..b6a8baf 100644
  async fn normal_voice_close_renders_the_ended_message() {
      let (mut chat, _sender, mut events, _ops) = make_chatwidget_manual_with_sender().await;
 diff --git a/codex-rs/tui/src/keymap.rs b/codex-rs/tui/src/keymap.rs
-index 499a5ca..d0516c2 100644
+index b70728921f4b38c58df0cb9fcb3427fa2ef7d99e..127eb3d5e55f0ad8a05dcaf857c4b3c54689c1f9 100644
 --- a/codex-rs/tui/src/keymap.rs
 +++ b/codex-rs/tui/src/keymap.rs
-@@ -163,6 +163,7 @@ pub(crate) struct ChatKeymap {
+@@ -178,6 +178,7 @@ pub(crate) struct ChatKeymap {
      pub(crate) toggle_voice: Vec<KeyBinding>,
      /// Toggle capture in the active voice session.
      pub(crate) toggle_voice_mute: Vec<KeyBinding>,
@@ -1990,9 +1977,9 @@ index 499a5ca..d0516c2 100644
      pub(crate) chord_hints: Arc<RuntimeChordKeymap>,
      /// Interrupt the active turn.
      pub(crate) interrupt_turn: Vec<KeyBinding>,
-@@ -183,11 +184,22 @@ pub(crate) struct ChatKeymap {
+@@ -198,11 +199,22 @@ pub(crate) struct ChatKeymap {
  }
- 
+
  impl ChatKeymap {
 +    pub(crate) fn voice_toggle_hint(&self) -> Option<ShortcutHint> {
 +        let action = keymap_action_id("chat", "toggle_voice")?;
@@ -2011,12 +1998,12 @@ index 499a5ca..d0516c2 100644
 +            .primary_hint(action, &self.toggle_voice_speaker_mute)
 +    }
  }
- 
+
  /// Composer-level keybindings validated in the second app-scope conflict pass.
-@@ -730,14 +742,17 @@ impl RuntimeKeymap {
+@@ -812,14 +824,17 @@ impl RuntimeKeymap {
                      || configured_context_alias_is_used(&keymap.approval, alias)
              });
- 
+
 -        // Voice mute yields to existing shortcuts and chord prefixes.
 -        let voice_mute_default_is_shadowed = keymap.chat.toggle_voice_mute.is_none()
 -            && (configured_main_surface_alias_is_used(keymap, "f9")
@@ -2035,10 +2022,10 @@ index 499a5ca..d0516c2 100644
 +                        && binding.chord.prefix.parts() == key.parts()
 +                })
 +        };
- 
+
          // New activity defaults yield to existing custom keys and chord prefixes.
          let focus_activity_defaults: Vec<_> = defaults
-@@ -939,7 +954,9 @@ impl RuntimeKeymap {
+@@ -1028,7 +1043,9 @@ impl RuntimeKeymap {
                      "tui.keymap.chat.toggle_voice",
                  )?
              },
@@ -2049,7 +2036,7 @@ index 499a5ca..d0516c2 100644
                  Vec::new()
              } else {
                  resolve_bindings(
-@@ -948,6 +965,17 @@ impl RuntimeKeymap {
+@@ -1037,6 +1054,17 @@ impl RuntimeKeymap {
                      "tui.keymap.chat.toggle_voice_mute",
                  )?
              },
@@ -2067,7 +2054,7 @@ index 499a5ca..d0516c2 100644
              chord_hints: Arc::clone(&chords),
              interrupt_turn: resolve_bindings(
                  keymap.chat.interrupt_turn.as_ref(),
-@@ -1862,6 +1890,7 @@ impl RuntimeKeymap {
+@@ -2054,6 +2082,7 @@ impl RuntimeKeymap {
                  open_presets: Vec::new(),
                  toggle_voice: default_bindings![plain(KeyCode::F(8))],
                  toggle_voice_mute: default_bindings![plain(KeyCode::F(9))],
@@ -2075,7 +2062,7 @@ index 499a5ca..d0516c2 100644
                  chord_hints: Arc::default(),
                  interrupt_turn: default_bindings![plain(KeyCode::Esc)],
                  decrease_reasoning_effort: default_bindings![
-@@ -2292,6 +2321,10 @@ impl RuntimeKeymap {
+@@ -2599,6 +2628,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                  "chat.toggle_voice_mute",
                  self.chat.toggle_voice_mute.as_slice(),
              ),
@@ -2086,7 +2073,7 @@ index 499a5ca..d0516c2 100644
              ("chat.interrupt_turn", self.chat.interrupt_turn.as_slice()),
              (
                  "chat.decrease_reasoning_effort",
-@@ -2478,6 +2511,10 @@ impl RuntimeKeymap {
+@@ -2789,6 +2822,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                      "chat.toggle_voice_mute",
                      self.chat.toggle_voice_mute.as_slice(),
                  ),
@@ -2098,7 +2085,7 @@ index 499a5ca..d0516c2 100644
                  (
                      "chat.decrease_reasoning_effort",
 diff --git a/codex-rs/tui/src/keymap/bindings.rs b/codex-rs/tui/src/keymap/bindings.rs
-index 7bb98cd..2beda57 100644
+index 26a5f9a4d2ec1b5df6bab4f345c72d32d267cf60..1a1b6d5944d5fb24f61cae3e76c74bfe05a5b7d6 100644
 --- a/codex-rs/tui/src/keymap/bindings.rs
 +++ b/codex-rs/tui/src/keymap/bindings.rs
 @@ -17,6 +17,8 @@ pub(crate) enum KeymapContext {
@@ -2138,8 +2125,8 @@ index 7bb98cd..2beda57 100644
 +            Self::Global | Self::Chat | Self::Voice | Self::VoiceSpeaker | Self::Composer
          )
      }
- 
-@@ -356,6 +358,7 @@ define_runtime_action_bindings! {
+
+@@ -379,6 +381,7 @@ define_runtime_action_bindings! {
          skip_question,
      ],
      "chat" => Voice, chat, chat [toggle_voice_mute],
@@ -2148,18 +2135,18 @@ index 7bb98cd..2beda57 100644
          submit,
          queue,
 diff --git a/codex-rs/tui/src/keymap/chords.rs b/codex-rs/tui/src/keymap/chords.rs
-index fdff3eb..71760bd 100644
+index c597c8433c7118207af68a7e0cd951cd0a59b0b9..dddf71e74e47eb29862d86f29c027c2fb135ad08 100644
 --- a/codex-rs/tui/src/keymap/chords.rs
 +++ b/codex-rs/tui/src/keymap/chords.rs
-@@ -281,6 +281,7 @@ const fn context_bit(context: KeymapContext) -> u32 {
+@@ -344,6 +344,7 @@ const fn context_bit(context: KeymapContext) -> u64 {
          KeymapContext::Agents => 10,
          KeymapContext::VimSearch => 11,
          KeymapContext::Voice => 12,
 +        KeymapContext::VoiceSpeaker => 30,
      }
  }
- 
-@@ -968,6 +969,7 @@ Choose a different chord and retry.",
+
+@@ -1051,6 +1052,7 @@ Choose a different chord and retry.",
          KeymapContext::Global
          | KeymapContext::Chat
          | KeymapContext::Voice
@@ -2168,162 +2155,130 @@ index fdff3eb..71760bd 100644
          | KeymapContext::Editor
          | KeymapContext::VimNormal
 diff --git a/codex-rs/tui/src/keymap_setup/actions.rs b/codex-rs/tui/src/keymap_setup/actions.rs
-index 7634902..719efb5 100644
+index eb7a243fa0b152754df03ecdd630b399240532bd..0141ecd5e83cf5fe0bfeb07aa9a411ab6c1a6583 100644
 --- a/codex-rs/tui/src/keymap_setup/actions.rs
 +++ b/codex-rs/tui/src/keymap_setup/actions.rs
-@@ -161,6 +161,7 @@ define_keymap_actions! {
-         toggle_voice => "Start or stop a voice conversation.",
-         open_presets => "Run or save reusable inputs.",
+@@ -163,6 +163,7 @@ define_keymap_actions! {
          toggle_voice_mute => "Mute or unmute the voice microphone.",
+         scroll_up => "Scroll up by one row.",
+         scroll_down => "Scroll down by one row.",
 +        toggle_voice_speaker_mute => "Mute or unmute the voice speaker.",
      }
      composer "Composer" {
          submit => "Submit the current composer draft.",
 diff --git a/codex-rs/tui/src/realtime_call.rs b/codex-rs/tui/src/realtime_call.rs
-index 37bfbee..e7fb34b 100644
+index 65fe27a5b7abd19a5bfa27683818ecdfaf98b179..e50b2561155b162b38ea25122425da80c4b26a2f 100644
 --- a/codex-rs/tui/src/realtime_call.rs
 +++ b/codex-rs/tui/src/realtime_call.rs
-@@ -35,6 +35,7 @@ pub(crate) async fn create(
-     thread: &Thread,
-     offer: String,
-     voice: RealtimeVoice,
-+    dictation: bool,
- ) -> Result<CreatedCall> {
-     ensure!(
-         config.realtime.session_type == RealtimeWsMode::Conversational,
-@@ -71,7 +72,7 @@ pub(crate) async fn create(
-             config.experimental_realtime_ws_backend_prompt.clone(),
-         ),
-         initial_items: Vec::new(),
--        delegation_ack_filler: None,
-+        delegation_ack_filler: dictation.then_some(false),
-         model: Some(
-             config
-                 .experimental_realtime_ws_model
+@@ -75,6 +75,7 @@ impl Client {
+         config: &Config,
+         thread: &Thread,
+         offer: String,
++        dictation: bool,
+     ) -> Result<CreatedCall> {
+         ensure!(
+             config.realtime.session_type == RealtimeWsMode::Conversational,
+@@ -109,7 +110,7 @@ impl Client {
+                 config.experimental_realtime_ws_backend_prompt.clone(),
+             ),
+             initial_items: Vec::new(),
+-            delegation_ack_filler: None,
++            delegation_ack_filler: dictation.then_some(false),
+             model: None,
+             session_id: None,
+             event_parser: RealtimeEventParser::FramelessBidi,
+diff --git a/codex-rs/tui/src/realtime_call_tests.rs b/codex-rs/tui/src/realtime_call_tests.rs
+index 3dfa1fd228e2eca14477dfd23d105462fca5eb0f..26e06d6efa453725c652f8dee320bcc041e4287b 100644
+--- a/codex-rs/tui/src/realtime_call_tests.rs
++++ b/codex-rs/tui/src/realtime_call_tests.rs
+@@ -59,7 +59,7 @@ async fn create_call(client: &Client, config: &Config) -> Result<()> {
+         "cwd": config.cwd, "cliVersion": "test", "source": "cli", "turns": [],
+     }))?;
+     let call = client
+-        .create(config, &thread, "offer-sdp".to_string())
++        .create(config, &thread, "offer-sdp".to_string(), false)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+     assert_eq!(
 diff --git a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_custom.snap b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_custom.snap
-index bec1df2..e7ab98e 100644
+index cb334a5243e9a00fae18cf9eacad58dc571dd0d4..7ceac6eadfb2e7131b4ffd0d0e12d0c28bf91cfc 100644
 --- a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_custom.snap
 +++ b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_custom.snap
 @@ -5,7 +5,7 @@ expression: "render_picker(params, 120)"
- 
+
    Keymap
    All configurable shortcuts.
--  153 actions, 1 customized, 5 unbound.
-+  154 actions, 1 customized, 5 unbound.
- 
-    All   Common   Customized (1)   Unbound (5)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
- 
-@@ -33,7 +33,7 @@ expression: "render_picker(params, 120)"
-   Chat           Toggle Voice               f8
-   Chat           Open Presets               leader p (ctrl-x p)
-   Chat           Toggle Voice Mute          f9
-+  Chat           Toggle Voice Speaker Mute  f10
-   Composer     * Submit                     ctrl-enter
--  Composer       Queue                      tab
- ↓
-   left/right group · enter edit shortcut · * custom · - unbound · esc close
+-  163 actions, 1 customized, 6 unbound.
++  164 actions, 1 customized, 6 unbound.
+
+    All   Common   Customized (1)   Unbound (6)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
+
 diff --git a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_fast_mode_enabled.snap b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_fast_mode_enabled.snap
-index ae034db..516f652 100644
+index 0d0c03582160ae163d1fc78432517e75f9cac650..aae3956a50e533981339b1955185b0f454274ec1 100644
 --- a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_fast_mode_enabled.snap
 +++ b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_fast_mode_enabled.snap
 @@ -5,7 +5,7 @@ expression: "render_picker(params, 120)"
- 
+
    Keymap
    All configurable shortcuts.
--  154 actions, 0 customized, 6 unbound.
-+  155 actions, 0 customized, 6 unbound.
- 
-    All   Common   Customized (0)   Unbound (6)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
- 
-@@ -34,6 +34,6 @@ expression: "render_picker(params, 120)"
-   Chat           Toggle Voice               f8
-   Chat           Open Presets               leader p (ctrl-x p)
-   Chat           Toggle Voice Mute          f9
--  Composer       Submit                     enter
-+  Chat           Toggle Voice Speaker Mute  f10
- ↓
-   left/right group · enter edit shortcut · * custom · - unbound · esc close
+-  164 actions, 0 customized, 8 unbound.
++  165 actions, 0 customized, 8 unbound.
+
+    All   Common   Customized (0)   Unbound (8)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
+
 diff --git a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_first_actions.snap b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_first_actions.snap
-index f68a02d..d7961c5 100644
+index 90663aae3500d437372dd4bed7d546e15da3795c..d6d18e36024366fbf9a9c14450f03744efbc324d 100644
 --- a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_first_actions.snap
 +++ b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_first_actions.snap
 @@ -2,11 +2,11 @@
  source: tui/src/keymap_setup.rs
  expression: snapshot
  ---
--tab: All (153 selectable)
-+tab: All (154 selectable)
+-tab: All (163 selectable)
++tab: All (164 selectable)
  tab: Common (20 selectable)
  tab: Customized (0) (0 selectable)
- tab: Unbound (5) (5 selectable)
--tab: App (22 selectable)
-+tab: App (23 selectable)
- tab: Composer (5 selectable)
+ tab: Unbound (7) (7 selectable)
+-tab: App (24 selectable)
++tab: App (25 selectable)
+ tab: Composer (7 selectable)
  tab: Editor (17 selectable)
- tab: Vim (69 selectable)
+ tab: Vim (72 selectable)
 diff --git a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_global_chord.snap b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_global_chord.snap
-index 401b5ed..9e4b21d 100644
+index f0d54b54347963823921a177d3183a81b8545de0..cc2555a6686843a2cc9e9361ad5a8e622cc64ff9 100644
 --- a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_global_chord.snap
 +++ b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_global_chord.snap
 @@ -5,7 +5,7 @@ expression: "render_picker(params, 120)"
- 
+
    Keymap
    All configurable shortcuts.
--  153 actions, 1 customized, 7 unbound.
-+  154 actions, 1 customized, 7 unbound.
- 
-    All   Common   Customized (1)   Unbound (7)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
- 
-@@ -33,7 +33,7 @@ expression: "render_picker(params, 120)"
-   Chat           Toggle Voice               f8
-   Chat         - Open Presets               unbound
-   Chat           Toggle Voice Mute          f9
-+  Chat           Toggle Voice Speaker Mute  f10
-   Composer       Submit                     enter
--  Composer       Queue                      tab
- ↓
-   left/right group · enter edit shortcut · * custom · - unbound · esc close
+-  163 actions, 1 customized, 9 unbound.
++  164 actions, 1 customized, 9 unbound.
+
+    All   Common   Customized (1)   Unbound (9)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
+
 diff --git a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_narrow.snap b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_narrow.snap
-index 959a54c..02e9024 100644
+index b416d24438446ad7999c772860873837ca3d37aa..f723d6cadd3c9b3041d4b642ba1b71682601780f 100644
 --- a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_narrow.snap
 +++ b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_narrow.snap
 @@ -5,7 +5,7 @@ expression: "render_picker(params, 78)"
- 
+
    Keymap
    All configurable shortcuts.
--  153 actions, 0 customized, 5 unbound.
-+  154 actions, 0 customized, 5 unbound.
- 
-    All   Common   Customized (0)   Unbound (5)   App   Composer   Editor   ›
- 
-@@ -33,7 +33,7 @@ expression: "render_picker(params, 78)"
-   Chat           Toggle Voice               f8
-   Chat           Open Presets               leader p (ctrl-x p)
-   Chat           Toggle Voice Mute          f9
-+  Chat           Toggle Voice Speaker Mute  f10
-   Composer       Submit                     enter
--  Composer       Queue                      tab
- ↓
-   left/right group · enter edit shortcut · * custom · - unbound · esc close
+-  163 actions, 0 customized, 7 unbound.
++  164 actions, 0 customized, 7 unbound.
+
+    All   Common   Customized (0)   Unbound (7)   App   Composer   Editor   ›
+
 diff --git a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_wide.snap b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_wide.snap
-index edf78a1..d08a31c 100644
+index f2670aa97d8168d8816ef63b38fd3f6199449fda..2ab6e2a19306579b55f55bbb51b48633b06ffa83 100644
 --- a/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_wide.snap
 +++ b/codex-rs/tui/src/snapshots/codex_tui__keymap_setup__tests__keymap_picker_wide.snap
-@@ -5,7 +5,7 @@ expression: "render_picker(params, 120)"
- 
+@@ -5,6 +5,6 @@ expression: "render_picker(params, 120)"
+
    Keymap
    All configurable shortcuts.
--  153 actions, 0 customized, 5 unbound.
-+  154 actions, 0 customized, 5 unbound.
- 
-    All   Common   Customized (0)   Unbound (5)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›
- 
-@@ -33,7 +33,7 @@ expression: "render_picker(params, 120)"
-   Chat           Toggle Voice               f8
-   Chat           Open Presets               leader p (ctrl-x p)
-   Chat           Toggle Voice Mute          f9
-+  Chat           Toggle Voice Speaker Mute  f10
-   Composer       Submit                     enter
--  Composer       Queue                      tab
- ↓
-   left/right group · enter edit shortcut · * custom · - unbound · esc close
+-  163 actions, 0 customized, 7 unbound.
++  164 actions, 0 customized, 7 unbound.
+
+    All   Common   Customized (0)   Unbound (7)   App   Composer   Editor   Vim   Navigation   Agents   Approval      ›

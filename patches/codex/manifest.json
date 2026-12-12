@@ -1,7 +1,7 @@
 {
-  "version": "0.170.0",
-  "commit": "29eb79e9866b3262a777fdf8195c1b9e63684c91",
-  "archiveSha256": "bdb25529781e8b4c5707b73ca428cab87fd77d9ba5605173a619f674ed29b839",
+  "version": "0.177.1",
+  "commit": "68bee04c62461278e97c4b88a9b04770aaa8539b",
+  "archiveSha256": "82cb024e12158241990c3542c9a5d73045e92a13652b19a7447b088c06d7f7d5",
   "features": [
     { "id": "statusline", "file": "statusline.patch", "description": { "en": "Native command footer, payload, 32-line ceiling and hidden stock Plan indicator", "ru": "Нативный футер, payload, потолок 32 строки и скрытие штатного Plan-индикатора" }, "dependencies": [], "attribution": "GordonBeeming/codex-statusline v5 (Apache-2.0); agent-statusline port and extensions" },
     { "id": "full-diff", "file": "full-diff.patch", "description": { "en": "Full edit diffs in compact mode", "ru": "Полные диффы правок в компактном режиме" }, "dependencies": [], "attribution": "booxter/nix: codex-show-full-patches.patch" },
