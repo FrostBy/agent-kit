@@ -224,7 +224,7 @@ Add `antigravity` to `lines` in Claude to see running `agy` workers from the scr
 | `model` | Model |  |
 | `effort` | Effort level |  |
 | `thinking` | Extended thinking enabled |  |
-| `fast` | Fast mode |  |
+| `fast` | Response speed next to effort in Claude and native Codex | `standard`, `fast`, `ultrafast` or `flex`. Hidden when unknown. Rebuild older Codex patches for accurate tier reporting. |
 | `mode` | Execution mode |  |
 | `shortcuts` | Antigravity shortcut hints |  |
 | `spacer` | Blank row |  |

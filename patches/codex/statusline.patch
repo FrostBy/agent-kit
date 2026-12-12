@@ -2376,7 +2376,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..a29c6a2c92ce4a0020a51b7ab3ce8cad0470dfa7
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/status_line_command.rs
-@@ -0,0 +1,690 @@
+@@ -0,0 +1,692 @@
 +use super::*;
 +use codex_app_server_protocol::ThreadItem;
 +use codex_config::types::TuiStatusLineCommand;
@@ -2415,6 +2415,7 @@ index 0000000000000000000000000000000000000000..a29c6a2c92ce4a0020a51b7ab3ce8cad
 +    rate_limits: Vec<RateLimitPayload<'a>>,
 +    effort: EffortPayload,
 +    runtime: RuntimePayload,
++    service_tier: &'a str,
 +    activity: ActivityPayload,
 +    pr: Option<PullRequestPayload>,
 +    fast_mode: bool,
@@ -2845,6 +2846,7 @@ index 0000000000000000000000000000000000000000..a29c6a2c92ce4a0020a51b7ab3ce8cad
 +                    .count(),
 +                agent_attention: self.status_line_agent_attention(),
 +            },
++            service_tier: self.current_service_tier().unwrap_or("default"),
 +            pr: self
 +                .status_line_git_summary
 +                .as_ref()
@@ -2853,7 +2855,7 @@ index 0000000000000000000000000000000000000000..a29c6a2c92ce4a0020a51b7ab3ce8cad
 +                    number: pr.number,
 +                    url: pr.url.clone(),
 +                }),
-+            fast_mode: self.effective_service_tier.as_deref() == Some("fast"),
++            fast_mode: matches!(self.current_service_tier(), Some("priority" | "fast")),
 +            cost: CostPayload {
 +                estimated_thread_cost_usd_micros: estimated_usage
 +                    .and_then(|usage| usage.estimated_usage_usd_micros),
@@ -3072,7 +3074,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..1f6d90ecc7221a077bba5d6a621e9226b924fb4c
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/status_line_command_tests.rs
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,428 @@
 +use super::*;
 +use pretty_assertions::assert_eq;
 +
@@ -3288,11 +3290,12 @@ index 0000000000000000000000000000000000000000..1f6d90ecc7221a077bba5d6a621e9226
 +        }),
 +        branch_change_stats: None,
 +    });
-+    chat.effective_service_tier = Some("fast".into());
++    chat.effective_service_tier = Some("priority".into());
 +    let payload: serde_json::Value =
 +        serde_json::from_str(&chat.status_line_command_payload()).unwrap();
 +    assert_eq!(payload["pr"]["number"], 128);
 +    assert_eq!(payload["fast_mode"], true);
++    assert_eq!(payload["service_tier"], "priority");
 +}
 +
 +#[tokio::test]

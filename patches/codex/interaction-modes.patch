@@ -272,7 +272,7 @@ diff --git a/codex-rs/tui/src/chatwidget/status_line_command.rs b/codex-rs/tui/s
 index a29c6a2c92ce4a0020a51b7ab3ce8cad0470dfa7..6c74dc2e2b7ca78db1f4d751cf61be7c2aeb6468 100644
 --- a/codex-rs/tui/src/chatwidget/status_line_command.rs
 +++ b/codex-rs/tui/src/chatwidget/status_line_command.rs
-@@ -39,6 +39,7 @@ struct StatusLineCommandPayload<'a> {
+@@ -40,6 +40,7 @@ struct StatusLineCommandPayload<'a> {
      activity: ActivityPayload,
      pr: Option<PullRequestPayload>,
      fast_mode: bool,
@@ -280,12 +280,12 @@ index a29c6a2c92ce4a0020a51b7ab3ce8cad0470dfa7..6c74dc2e2b7ca78db1f4d751cf61be7c
      cost: CostPayload,
      columns: u16,
      rows: u16,
-@@ -474,6 +475,7 @@ impl ChatWidget {
+@@ -476,6 +477,7 @@ impl ChatWidget {
                      number: pr.number,
                      url: pr.url.clone(),
                  }),
 +            mode: self.status_line_mode(),
-             fast_mode: self.effective_service_tier.as_deref() == Some("fast"),
+             fast_mode: matches!(self.current_service_tier(), Some("priority" | "fast")),
              cost: CostPayload {
                  estimated_thread_cost_usd_micros: estimated_usage
 diff --git a/codex-rs/tui/src/chatwidget/status_line_command_tests.rs b/codex-rs/tui/src/chatwidget/status_line_command_tests.rs

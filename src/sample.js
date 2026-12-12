@@ -42,7 +42,7 @@ function codexSample(now = Date.now(), cwd = process.cwd()) {
   const path = require('path');
   const base = sample(now, cwd);
   const input = {
-    harness: 'codex', session_id: 'demo', model: { display_name: 'gpt-6.1-sol' }, effort: base.effort,
+    harness: 'codex', session_id: 'demo', model: { display_name: 'gpt-6.1-sol' }, effort: base.effort, service_tier: 'priority',
     workspace: { project_dir: cwd, current_dir: path.join(cwd, 'api') }, cost: { total_duration_ms: 5_400_000 },
     context_window: { context_window_size: 475000, used_tokens: 199500, used_percentage: 42 },
     quota_windows: [

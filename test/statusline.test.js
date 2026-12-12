@@ -27,6 +27,13 @@ test('git worker supervisor stops a blocked scan and allows a completed scan', a
 const NOW = Date.UTC(2026, 9, 22, 12, 0, 0);
 const plain = (over = {}) => deepMerge(config.DEFAULTS, { color: false, links: false, ...over });
 
+test('Claude speed distinguishes both states from missing data', () => {
+  const lines = input => renderLines(plain({ lines: [['fast']] }), { in: input });
+  assert.deepEqual(lines({ fast_mode: true }), ['» fast']);
+  assert.deepEqual(lines({ fast_mode: false }), ['standard']);
+  assert.deepEqual(lines({}), []);
+});
+
 const umbrella = (root) => ({
   mode: 'umbrella', root, repos: [
     { dir: path.join(root, 'api'), branch: 'feat/a-very-long-branch-name-for-testing', ahead: 1, behind: 0, changed: 2, untracked: 1, conflicts: 0, add: 10, del: 3, stash: 0 },

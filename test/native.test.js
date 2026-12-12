@@ -23,6 +23,14 @@ const cfg = (over = {}) => deepMerge(CODEX_DEFAULTS, { color: false, links: fals
 const forbidden = () => { throw new Error('Claude sources must not run'); };
 const umbrella = (count) => ({ mode: 'umbrella', root, repos: Array.from({ length: count }, (_, i) => ({ dir: path.join(root, `repo${i}`), branch: 'main', changed: 3, deleted: 2, staged: 1, untracked: 3, add: 4, del: 5 })) });
 
+test('speed follows the active tier and hides ambiguous legacy Codex snapshots', async () => {
+  const layout = cfg({ lines: [['model', 'effort', 'fast']], gapAfter: false });
+  for (const [tier, label] of [['priority', ' » fast'], ['ultrafast', ' » ultrafast'], ['default', ' standard'], ['flex', ' flex'], [undefined, '']]) {
+    const input = { ...snapshot(), service_tier: tier, fast_mode: false };
+    assert.deepEqual(await renderNative(input, layout), ['GPT-6.1 high' + label]);
+  }
+});
+
 test('native mode renders once at the end with a spacer and separately colored hint', async () => {
   const labels = {
     default: 'default mode (shift+tab to cycle)',

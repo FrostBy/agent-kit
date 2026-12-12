@@ -224,7 +224,7 @@ Kimi показывает `limit 5h` в течение 5 часов после �
 | `model` | Модель |  |
 | `effort` | Уровень effort |  |
 | `thinking` | Extended thinking включён |  |
-| `fast` | Fast mode |  |
+| `fast` | Скорость ответа рядом с effort в Claude и нативном Codex | `standard`, `fast`, `ultrafast` или `flex`. Если данных нет, виджет скрыт. Для точного определения режима старую сборку Codex нужно пересобрать. |
 | `mode` | Режим работы |  |
 | `shortcuts` | Подсказки клавиш Antigravity |  |
 | `spacer` | Пустая строка |  |

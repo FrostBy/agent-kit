@@ -70,7 +70,14 @@ const def = (w) => W.push(w);
 def({ id: 'model', group: 'session', desc: { en: 'Model', ru: 'Модель' }, render: (d, o, t) => d.in.model?.display_name && t.paint('model', d.in.model.display_name) });
 def({ id: 'effort', group: 'session', desc: { en: 'Effort level', ru: 'Уровень effort' }, render: (d, o, t) => d.in.effort?.level && t.paint('muted', d.in.effort.level) });
 def({ id: 'thinking', group: 'session', desc: { en: 'Extended thinking enabled', ru: 'Extended thinking включён' }, render: (d, o, t) => d.in.thinking?.enabled && t.paint('muted', `${t.iconSp('thinking')}think`) });
-def({ id: 'fast', group: 'session', desc: 'Fast mode', render: (d, o, t) => d.in.fast_mode && t.paint('warn', `${t.iconSp('fast')}fast`) });
+def({ id: 'fast', group: 'session', desc: { en: 'Response speed', ru: 'Скорость ответа' }, render: ({ in: input }, o, t) => {
+  const tier = input.service_tier;
+  if (tier === 'ultrafast') return t.paint('warn', `${t.iconSp('fast')}ultrafast`);
+  if (tier === 'priority' || tier === 'fast' || input.fast_mode === true) return t.paint('warn', `${t.iconSp('fast')}fast`);
+  if (tier === 'flex') return t.paint('muted', 'flex');
+  // Older Codex footers reported false even for priority requests.
+  if (tier === 'default' || tier === 'standard' || (tier == null && input.harness !== 'codex' && input.fast_mode === false)) return t.paint('muted', 'standard');
+} });
 def({ id: 'mode', group: 'session', desc: { en: 'Execution mode', ru: 'Режим работы' }, render: (d, o, t) => {
   if (d.in.harness === 'antigravity') {
     const text = { auto: 'Auto', plan: 'Plan', 'accept-edits': 'Accept Edits', default: 'Default' }[d.in.mode];
