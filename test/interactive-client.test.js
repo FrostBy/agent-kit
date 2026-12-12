@@ -247,6 +247,31 @@ test('Antigravity readOnlyShell supports safe built-in reads and non-network mod
   }, { cwd: path.resolve('project'), sandbox: 'read-only', readOnlyShell: 'denylist' }), 'deny');
 });
 
+test('Antigravity WSL uses the same Linux directory for launch, new and resume', async () => {
+  for (const sessionId of [undefined, 'saved']) {
+    const cwd = '/mnt/z/work tree';
+    const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+    const calls = [];
+    proc.stdin.on('data', data => {
+      const msg = JSON.parse(data);
+      calls.push(msg);
+      const result = msg.method === 'initialize' ? { agentCapabilities: { loadSession: true } } : { sessionId: 'saved' };
+      proc.stdout.write(JSON.stringify({ id: msg.id, result }) + '\n');
+    });
+    const client = connectInteractive({ agent: 'antigravity', cwd, sessionId, wslDistro: 'Ubuntu', sandbox: 'read-only',
+      env: { AGENT_BROKER_ANTIGRAVITY: '/opt/bin/agy' }, onRequest() {}, onSession() {},
+      spawn(exe, args) {
+        assert.equal(exe, 'wsl.exe');
+        assert.deepEqual(args, ['-d', 'Ubuntu', '--cd', cwd, '--exec', '/usr/bin/env', 'SESSION_SYNC_BROKER=1', '/opt/bin/agy', 'acp', '--sandbox']);
+        return proc;
+      } });
+    await client.ready;
+    assert.equal(calls[1].method, sessionId ? 'session/load' : 'session/new');
+    assert.equal(calls[1].params.cwd, cwd);
+    await client.close();
+  }
+});
+
 test('Antigravity connectInteractive passes --sandbox when sandboxed without network', t => {
   const spawnArgs = (sandbox, network) => {
     let captured;

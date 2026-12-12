@@ -35,10 +35,12 @@ function read(file, project = false) {
   if (!object(value) || Object.keys(value).some(k => !['priority', 'connectors'].includes(k))) throw Error(`Invalid agent policy ${file}`);
   if (value.priority !== undefined && (!Array.isArray(value.priority) || value.priority.some(x => !names.includes(x)) || new Set(value.priority).size !== value.priority.length)) throw Error(`Invalid priority in ${file}`);
   if (value.connectors !== undefined && !object(value.connectors)) throw Error(`Invalid connectors in ${file}`);
-  const keys = ['enabled', 'models', 'executable', 'readOnlyMcpTools', 'allowAllMcpTools', 'shellCommands', 'readOnlyShell', 'defaultMode'];
+  const keys = ['enabled', 'models', 'executable', 'wslDistro', 'readOnlyMcpTools', 'allowAllMcpTools', 'shellCommands', 'readOnlyShell', 'defaultMode'];
   for (const [name, config] of Object.entries(value.connectors || {})) {
     if (!names.includes(name) || !object(config) || Object.keys(config).some(k => !keys.includes(k))
       || (config.enabled !== undefined && typeof config.enabled !== 'boolean')
+      || (!project && config.wslDistro !== undefined && (name !== 'antigravity'
+        || typeof config.wslDistro !== 'string' || !/^[\w.][\w. -]*$/.test(config.wslDistro)))
       || (config.allowAllMcpTools !== undefined && (name !== 'antigravity' || typeof config.allowAllMcpTools !== 'boolean'))
       || (!project && config.executable !== undefined && (typeof config.executable !== 'string' || !config.executable.trim()))
       || (config.models !== undefined && (!Array.isArray(config.models) || config.models.some(x => typeof x !== 'string' || !x.trim())))) throw Error(`Invalid connector ${name} in ${file}`);
@@ -115,7 +117,8 @@ function resolve({ env = process.env, cwd = process.cwd(), connector, model } = 
   if (connector === 'opencode' && (!global.connectors?.opencode?.models?.length || !model)) throw Error('OpenCode requires a global model allowlist and explicit model');
   if (config.models && (!model || !config.models.includes(model))) throw Error(`Model is not allowed for ${connector}: ${model}`);
   return { connector, agent: connector, executable: global.connectors?.[connector]?.executable,
+    wslDistro: global.connectors?.[connector]?.wslDistro,
     readOnlyMcpTools: config.readOnlyMcpTools, allowAllMcpTools: config.allowAllMcpTools,
     readOnlyShell: config.readOnlyShell, defaultMode: config.defaultMode, shellCommands: config.shellCommands };
 }
-module.exports = { resolve, connectorNames: names, READ_ONLY_SHELL_MODES, ANTIGRAVITY_MODES };
+module.exports = { resolve, read, connectorNames: names, READ_ONLY_SHELL_MODES, ANTIGRAVITY_MODES };

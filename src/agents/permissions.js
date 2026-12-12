@@ -285,7 +285,7 @@ function antigravityMcpDecision({ toolCall, options }, sandbox, readOnlyMcpTools
   return canApprove(options) ? 'approve' : null;
 }
 
-function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode,
+function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode, wslDistro,
   readOnlyMcpTools = [], allowAllMcpTools = false, readOnlyShell = 'off', shellCommands = {} } = {}) {
   if (!entry || entry.type !== 'approval' || !cwd) return null;
   const p = entry.params || {};
@@ -313,9 +313,10 @@ function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode,
     return 'approve';
   }
   if (!['read-only', 'workspace-write'].includes(sandbox)) return null;
+  const paths = wslDistro ? path.posix : path;
   const inside = file => {
-    const relative = path.relative(cwd, path.resolve(cwd, file));
-    return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    const relative = paths.relative(cwd, paths.resolve(cwd, file));
+    return relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative);
   };
   let write = false, net = false, files = [];
   if (agent === 'claude') {
@@ -346,7 +347,7 @@ function interactiveSandboxDecision(agent, entry, { sandbox, cwd, network, mode,
       for (const c of content) {
         for (const match of (c.content?.text ?? c.text ?? '').matchAll(/\b(?:Writing|Editing|Creating) ["'“‘`]?(.+?)(?=\.{3}|…|["'”’`\r\n]|$)/g)) {
           const name = match[1].trim();
-          if (name) files.push(path.isAbsolute(name) ? name : path.resolve(cwd, name));
+          if (name) files.push(paths.isAbsolute(name) ? name : paths.resolve(cwd, name));
         }
       }
     }

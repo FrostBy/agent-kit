@@ -79,6 +79,15 @@ if (opt.resume && previous) {
 const policy = resolvePolicy({ env: process.env, cwd: opt.cwd, connector: opt.agent, model: opt.model });
 opt.agent = policy.agent; opt.connector = policy.connector;
 if (policy.executable) process.env[`AGENT_BROKER_${opt.agent.toUpperCase()}`] ||= policy.executable;
+let workerCwd = opt.cwd;
+if (policy.wslDistro) {
+  if (process.platform !== 'win32') throw Error('wslDistro requires a Windows broker');
+  const { execFileSync } = require('node:child_process');
+  workerCwd = execFileSync('wsl.exe', ['-d', policy.wslDistro, '--cd', '~', '--exec', '/bin/sh', '-c',
+    'dir=$(wslpath -a -u "$1") && test -d "$dir" && printf "%s" "$dir"', 'agent-kit', plain(opt.cwd)],
+  { encoding: 'utf8', windowsHide: true, timeout: 15000, env: { ...process.env, WSL_UTF8: '1' } });
+  if (!path.posix.isAbsolute(workerCwd)) throw Error('WSL could not resolve the worker directory');
+}
 const validModes = opt.agent === 'antigravity' ? ANTIGRAVITY_MODES : ['default', 'plan'];
 if (opt.mode !== undefined && (!['codex', 'claude', 'antigravity'].includes(opt.agent) || !validModes.includes(opt.mode))) {
   throw Error(`Invalid --mode: expected ${validModes.join('|')} for --agent ${opt.agent}`);
@@ -720,7 +729,8 @@ function runInteractive() {
   const effectiveMode = opt.agent === 'antigravity'
     ? (opt.mode ?? (opt.sandbox !== 'read-only' && policy.defaultMode !== 'default' ? policy.defaultMode : undefined))
     : opt.mode;
-  client = connectInteractive({ agent: opt.agent, env: process.env, cwd: opt.cwd, model: opt.model, effort: opt.effort, mode: effectiveMode,
+  client = connectInteractive({ agent: opt.agent, env: process.env, cwd: workerCwd, wslDistro: policy.wslDistro,
+    model: opt.model, effort: opt.effort, mode: effectiveMode,
     sandbox: opt.sandbox, network: opt.network,
     sessionId: opt.resume ? state.sessionId : undefined, spawn, log,
     onSession: id => { state.sessionId = id; save(); },
@@ -738,6 +748,7 @@ function runInteractive() {
           permissions = { ...opt, ...currentPolicy };
         } catch (error) { log(`Permission policy: ${error.message}`); }
       }
+      if (policy.wslDistro) permissions = { ...permissions, cwd: workerCwd, wslDistro: policy.wslDistro };
       const auto = interactiveSandboxDecision(opt.agent, entry, permissions);
       if (auto) {
         // Авто-одобрение/отказ по --sandbox: в events только аудит (approval.auto не будит оркестратора).

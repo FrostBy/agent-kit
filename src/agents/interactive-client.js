@@ -12,7 +12,7 @@ function antigravityExecutable(env) {
 }
 
 // Both CLIs keep stdin open between turns. Only protocol ACKs have a deadline.
-function connectInteractive({ agent, env = process.env, cwd, sessionId, model, effort, mode, sandbox, network, spawn = defaultSpawn,
+function connectInteractive({ agent, env = process.env, cwd, wslDistro, sessionId, model, effort, mode, sandbox, network, spawn = defaultSpawn,
   onRequest, onUpdate = () => {}, onSession = () => {}, onDisconnect = () => {}, log = () => {}, timeout = 30000 }) {
   const kimi = agent === 'kimi', antigravity = agent === 'antigravity', acp = kimi || agent === 'opencode' || antigravity;
   const antigravitySandbox = antigravity && ['read-only', 'workspace-write'].includes(sandbox) && !network;
@@ -23,9 +23,15 @@ function connectInteractive({ agent, env = process.env, cwd, sessionId, model, e
   const childEnv = { ...env, SESSION_SYNC_BROKER: '1' };
   delete childEnv.CODEX_THREAD_ID;
   delete childEnv.CLAUDECODE;
-  const executable = antigravity ? antigravityExecutable(env) : env[`AGENT_BROKER_${agent.toUpperCase()}`] || agent;
+  let executable = antigravity ? antigravityExecutable(env) : env[`AGENT_BROKER_${agent.toUpperCase()}`] || agent;
+  if (antigravity && wslDistro) {
+    args.unshift('-d', wslDistro, '--cd', cwd, '--exec', '/usr/bin/env', 'SESSION_SYNC_BROKER=1',
+      env.AGENT_BROKER_ANTIGRAVITY || 'agy');
+    executable = 'wsl.exe';
+    childEnv.WSL_UTF8 = '1';
+  }
   const proc = spawn(executable, args,
-    { env: childEnv, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    { env: childEnv, cwd: antigravity && wslDistro ? undefined : cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const pending = new Map();
   let live = true, closed = false, canClose = false, turn, text = '', currentSession = sessionId;
   const write = msg => { if (!live) throw Error('Disconnected agent'); proc.stdin.write(JSON.stringify(msg) + '\n'); };

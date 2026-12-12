@@ -14,6 +14,16 @@ Selection follows priority without detecting subscriptions or automatically fall
 
 Antigravity is available as `--agent antigravity` and uses the native `agy acp` executable. Add `antigravity` to `priority` to select it automatically, or select it explicitly while retaining the default priority. Its optional `models` allowlist follows the same global → umbrella → repository restrictions. Model IDs come from your Antigravity installation and policy; the broker contains no fixed Antigravity model catalog. Set `connectors.antigravity.executable` globally or `AGENT_BROKER_ANTIGRAVITY` in the environment to override the executable. On Windows, the default lookup also finds `%LOCALAPPDATA%/agy/bin/agy.exe`.
 
+### Windows broker with Antigravity in WSL
+
+Set the distribution and Linux executable in the global `~/.config/agent-kit/agents.json`. Project files cannot redirect the worker to a different distribution or executable.
+
+```json
+{"connectors":{"antigravity":{"wslDistro":"Ubuntu","executable":"/home/user/.local/bin/agy"}}}
+```
+
+The Windows broker keeps its state and owner notifications on Windows. It resolves the workspace with the distribution's `wslpath` and passes the Linux directory to both ACP session creation and resume. The executable can be a wrapper that forwards arguments and keeps stdout for ACP. The distribution needs access to the project and its own Antigravity sign-in. Use a model available to that account. Omitting `wslDistro` uses the native client.
+
 ### Trusted MCP reads and shell approvals in Antigravity ACP
 
 Use `connectors.antigravity.readOnlyMcpTools` to let the broker answer an ACP permission prompt for MCP tools you trust to read without writing or accessing the network. Entries are exact `server/tool` pairs or `server/*` wildcards for read-only MCP servers. Grant trust in the global policy. Project policies can only narrow the list, including narrowing `server/*` to specific tools or an empty list. The default list is empty.

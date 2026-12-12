@@ -67,8 +67,9 @@ test('Antigravity is explicitly selectable and inherits model restrictions witho
   const global = path.join(root, '.config', 'agent-kit', 'agents.json');
   const project = path.join(cwd, '.agent-kit', 'agents.json');
   const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
-  write(global, { priority: ['antigravity', 'codex'], connectors: { antigravity: { models: ['one', 'two'], executable: 'native-agy' } } });
-  write(project, { connectors: { antigravity: { models: ['two', 'other'], executable: 'ignored' } } });
+  write(global, { priority: ['antigravity', 'codex'], connectors: { antigravity: { models: ['one', 'two'], executable: 'native-agy', wslDistro: 'Ubuntu' } } });
+  write(project, { connectors: { antigravity: { models: ['two', 'other'], executable: 'ignored', wslDistro: 'ignored' } } });
+  assert.equal(resolve({ env, cwd, model: 'two' }).wslDistro, 'Ubuntu');
   assert.equal(resolve({ env, cwd, model: 'two' }).executable, 'native-agy');
   assert.throws(() => resolve({ env, cwd, model: 'one' }), /not allowed/);
   assert.throws(() => resolve({ env, cwd, model: 'other' }), /not allowed/);
