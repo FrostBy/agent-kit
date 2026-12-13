@@ -2376,7 +2376,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..a29c6a2c92ce4a0020a51b7ab3ce8cad0470dfa7
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/status_line_command.rs
-@@ -0,0 +1,692 @@
+@@ -0,0 +1,694 @@
 +use super::*;
 +use codex_app_server_protocol::ThreadItem;
 +use codex_config::types::TuiStatusLineCommand;
@@ -2871,29 +2871,31 @@ index 0000000000000000000000000000000000000000..a29c6a2c92ce4a0020a51b7ab3ce8cad
 +    }
 +
 +    fn request_status_line_command_if_due(&mut self, now: Instant) {
-+        if self.status_line_command.pending_request_id.is_some() {
-+            return;
-+        }
 +        let Some(config) = self.configured_status_line_command() else {
 +            self.status_line_command = StatusLineCommandState::default();
 +            return;
 +        };
-+        let payload = self.status_line_command_payload();
-+        let refresh_interval =
-+            Duration::from_millis(config.refresh_interval_ms).max(MIN_REFRESH_INTERVAL);
-+        let interval_elapsed = self
-+            .status_line_command
-+            .last_requested_at
-+            .is_none_or(|last| now.saturating_duration_since(last) >= refresh_interval);
-+        if !interval_elapsed {
-+            if let Some(last) = self.status_line_command.last_requested_at {
-+                self.frame_requester.schedule_frame_in(
-+                    refresh_interval.saturating_sub(now.saturating_duration_since(last)),
-+                );
++        let interval = Duration::from_millis(config.refresh_interval_ms).max(MIN_REFRESH_INTERVAL);
++        // A dropped completion must not block the footer forever. Allow one frame interval
++        // for the timeout result to reach the TUI before replacing the request ID.
++        let retry_after = interval.max(
++            Duration::from_millis(config.timeout_ms).max(MIN_TIMEOUT) + MIN_REFRESH_INTERVAL,
++        );
++        if let Some(last) = self.status_line_command.last_requested_at {
++            let pending = self.status_line_command.pending_request_id;
++            let delay = if pending.is_some() { retry_after } else { interval };
++            let elapsed = now.saturating_duration_since(last);
++            if elapsed < delay {
++                self.frame_requester.schedule_frame_in(delay - elapsed);
++                return;
 +            }
-+            return;
++            if let Some(request_id) = pending {
++                tracing::warn!(request_id, "status-line command stalled; retrying");
++            }
 +        }
 +
++        let payload = self.status_line_command_payload();
++        self.frame_requester.schedule_frame_in(retry_after);
 +        let request_id = self.status_line_command.next_request_id;
 +        self.status_line_command.next_request_id = request_id.wrapping_add(/*rhs*/ 1);
 +        self.status_line_command.pending_request_id = Some(request_id);
@@ -3074,7 +3076,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..1f6d90ecc7221a077bba5d6a621e9226b924fb4c
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/status_line_command_tests.rs
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,456 @@
 +use super::*;
 +use pretty_assertions::assert_eq;
 +
@@ -3389,6 +3391,32 @@ index 0000000000000000000000000000000000000000..1f6d90ecc7221a077bba5d6a621e9226
 +}
 +
 +#[tokio::test]
++async fn lost_completion_retries_and_ignores_the_late_result() {
++    let (mut chat, _sender, _events, _operations) =
++        crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
++    let mut config = command(&["node"]);
++    config.timeout_ms = 1_500;
++    chat.config.tui_status_line_command = Some(config);
++    let (requester, mut frames) = crate::tui::FrameRequester::test_channel();
++    chat.frame_requester = requester;
++    let now = Instant::now();
++    chat.request_status_line_command_if_due(now);
++    let stale = chat.status_line_command.pending_request_id.unwrap();
++    let deadline = frames.try_recv().expect("idle watchdog scheduled");
++    assert!(deadline >= now + Duration::from_millis(1_750));
++    chat.request_status_line_command_if_due(now + Duration::from_millis(1_500));
++    assert_eq!(chat.status_line_command.pending_request_id, Some(stale));
++    chat.request_status_line_command_if_due(deadline);
++    let fresh = chat.status_line_command.pending_request_id.unwrap();
++    assert_ne!(fresh, stale);
++    assert!(!chat.set_status_line_command_output(stale, Ok(Some(vec!["old".into()]))));
++    assert_eq!(chat.status_line_command.pending_request_id, Some(fresh));
++    assert!(chat.set_status_line_command_output(fresh, Ok(Some(vec!["new".into()]))));
++    assert!(!chat.set_status_line_command_output(stale, Ok(None)));
++    assert_eq!(chat.status_line_command.output, Some(vec!["new".to_string()]));
++}
++
++#[tokio::test]
 +async fn idle_status_line_command_schedules_the_next_refresh() {
 +    let (mut chat, _sender, _events, _operations) =
 +        crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
@@ -3403,6 +3431,7 @@ index 0000000000000000000000000000000000000000..1f6d90ecc7221a077bba5d6a621e9226
 +        .status_line_command
 +        .pending_request_id
 +        .expect("request started");
++    frames.try_recv().expect("idle watchdog scheduled");
 +    assert!(chat.set_status_line_command_output(request_id, Ok(Some(vec!["ready".into()]))));
 +    assert!(chat.status_line_command.pending_request_id.is_none());
 +    let scheduled = frames.try_recv().expect("idle refresh scheduled");
@@ -3435,6 +3464,7 @@ index 0000000000000000000000000000000000000000..1f6d90ecc7221a077bba5d6a621e9226
 +    chat.frame_requester = requester;
 +    let now = Instant::now();
 +    chat.request_status_line_command_if_due(now);
++    frames.try_recv().expect("idle watchdog scheduled");
 +    chat.status_line_command.pending_request_id = None;
 +    chat.transcript.last_plan_progress = Some((1, 3));
 +    chat.request_status_line_command_if_due(now + Duration::from_millis(100));
