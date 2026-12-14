@@ -303,6 +303,18 @@ index d650018dc98dcc6289479f8f37649818849dbf7c..432343c7af23a2f25976161d9603ae8f
          /// Endpoint selected by the embedding runtime for this call's sideband.
          /// This is an in-process override, not a client-supplied API parameter.
          /// `None` uses the configured endpoint or the default public API.
+diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
+index b31c75713577b7168930147374968441afe8a501..1f410619e90824cab363249efd235993b151d4d8 100644
+--- a/codex-rs/tui/Cargo.toml
++++ b/codex-rs/tui/Cargo.toml
+@@ -167,6 +167,7 @@ wl-clipboard-rs = { workspace = true }
+ zbus = "4.4.0"
+
+ [target.'cfg(windows)'.dependencies]
++cpal = "=0.18.2"
+ clipboard-win = "5.4.3"
+ image = { workspace = true, features = ["bmp"] }
+ which = { workspace = true }
 diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
 index 6d656134db9267f9b0094ce2bde72df1c0320436..c29af5f5214927ac2d74cd7bef16d14be85ef28e 100644
 --- a/codex-rs/tui/src/app.rs
@@ -650,13 +662,26 @@ index be7f03b43561a7b1a99417852d0d1e93bc7de08f..548f04ebccda0c378132a0a426b69748
          let show_warning = self.show_warning_notice(options);
          if !self.footer.status_line_enabled
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs b/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs
-index 8fa9b10e2f90b56c3e61aa21e25ec6bfe176468e..9c2d970dcbdc4e1cc92584a720a3f0abe638c366 100644
+index 8fa9b10e2f90b56c3e61aa21e25ec6bfe176468e..50eeead7401a298528b8181e77f204a8cd604e48 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer/paste_input.rs
-@@ -83,6 +83,34 @@ impl ChatComposer {
+@@ -83,6 +83,47 @@ impl ChatComposer {
          }
      }
 
++    #[cfg(windows)]
++    pub(in crate::bottom_pane) fn revise_dictation(
++        &mut self,
++        edit: impl FnOnce(&str) -> Option<(std::ops::Range<usize>, String)>,
++    ) {
++        self.flush_pending_input();
++        // The serialized composer includes a virtual "!" in shell mode.
++        if let Some((range, text)) = edit(self.draft.textarea.text()) {
++            self.draft.textarea.replace_range(range, &text);
++            self.sync_popups();
++        }
++    }
++
 +    pub(in crate::bottom_pane) fn append_dictation(&mut self, text: &str, new_segment: bool) {
 +        self.flush_pending_input();
 +        let current = self.draft.textarea.text();
@@ -779,13 +804,22 @@ index 9cca8cc9b3068e333c2c338ab19a3ef56298caf0..6fc7248f69017b6f77da0e88076883c8
          SummaryHintKind::QueueMessage => {
              if let Some(key) = key_hints.queue {
 diff --git a/codex-rs/tui/src/bottom_pane/mod.rs b/codex-rs/tui/src/bottom_pane/mod.rs
-index 32561ba605d08fcb37053d0a3d032e89b778dbc7..437d7d2912e7085cdc86a4b95529bf9cf10685ce 100644
+index 32561ba605d08fcb37053d0a3d032e89b778dbc7..80cc8f4b66453cc45148e47a6ec67ee8c14722b9 100644
 --- a/codex-rs/tui/src/bottom_pane/mod.rs
 +++ b/codex-rs/tui/src/bottom_pane/mod.rs
-@@ -1352,6 +1352,16 @@ impl BottomPane {
+@@ -1352,6 +1352,25 @@ impl BottomPane {
          self.request_redraw();
      }
 
++    #[cfg(windows)]
++    pub(crate) fn revise_dictation(
++        &mut self,
++        edit: impl FnOnce(&str) -> Option<(std::ops::Range<usize>, String)>,
++    ) {
++        self.composer.revise_dictation(edit);
++        self.request_redraw();
++    }
++
 +    pub(crate) fn append_dictation(&mut self, text: &str, new_segment: bool) {
 +        self.composer.append_dictation(text, new_segment);
 +        self.request_redraw();
@@ -1082,10 +1116,23 @@ index a9bb5c4705276a05d4545e567ac5dd4b3cd8c0ad..e7704ace335ce049b6cb81c8dd31eabd
              // Opening settings is not a request to leave the current reading anchor.
              // Inline commands still follow so their output (including usage errors) is visible.
 diff --git a/codex-rs/tui/src/chatwidget/realtime.rs b/codex-rs/tui/src/chatwidget/realtime.rs
-index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed27288bd79038 100644
+index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..e926f9c98d721fd636e0ed31cf60cc5e5936b9e5 100644
 --- a/codex-rs/tui/src/chatwidget/realtime.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime.rs
-@@ -136,12 +136,46 @@ enum StartupRetry {
+@@ -3,8 +3,12 @@
+ //! Interleaved speakers retain separate displays so settled caption text never reanimates.
+ //! Speech recovery suppresses stale queued answers while preserving unspoken text fallbacks.
+
++#[cfg(windows)]
++mod desktop;
+ mod failure_metrics;
+ mod recording_controls;
++#[cfg(windows)]
++mod segments;
+ mod session_lock;
+ mod transcript_replay;
+
+@@ -136,12 +140,48 @@ enum StartupRetry {
      Used,
  }
 
@@ -1123,6 +1170,8 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      pub(super) phase: RealtimeConversationPhase,
      recover_late_transcripts: bool,
 +    dictation: bool,
++    #[cfg(windows)]
++    desktop: Option<desktop::Stream>,
 +    dictation_retry_used: bool,
 +    dictation_partial: String,
 +    dictation_retired_partial: Option<String>,
@@ -1132,7 +1181,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      attempt_id: u64,
      thread_id: Option<ThreadId>,
      pub(super) handle: Option<RealtimeWebrtcSessionHandle>,
-@@ -186,6 +220,10 @@ pub(super) struct RealtimeConversationUiState {
+@@ -186,6 +226,10 @@ pub(super) struct RealtimeConversationUiState {
  }
 
  impl RealtimeConversationUiState {
@@ -1143,7 +1192,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      pub(super) fn live_transcript_cells(&self) -> impl Iterator<Item = &Box<dyn HistoryCell>> {
          // Keep the user above the reply even when their last packets interleave.
          let cells = if self.transcript_role.as_deref() == Some("user") {
-@@ -271,6 +309,22 @@ impl ChatWidget {
+@@ -271,6 +315,22 @@ impl ChatWidget {
      }
 
      pub(crate) fn toggle_realtime_conversation(&mut self) {
@@ -1166,7 +1215,16 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping {
              self.realtime_conversation.startup_retry = StartupRetry::Used;
              self.add_info_message(
-@@ -318,6 +372,7 @@ impl ChatWidget {
+@@ -303,7 +363,7 @@ impl ChatWidget {
+             return;
+         }
+
+-        if !RealtimeWebrtcSession::is_supported() {
++        if !(dictation && cfg!(windows)) && !RealtimeWebrtcSession::is_supported() {
+             self.add_error_message(
+                 "Voice requires macOS, an MSVC-based Windows build, or a glibc-based Linux build."
+                     .to_string(),
+@@ -318,6 +378,7 @@ impl ChatWidget {
 
          self.session_telemetry
              .counter("codex.voice.session.start", /*inc*/ 1, &[]);
@@ -1174,7 +1232,38 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          self.start_realtime_conversation(thread_id);
      }
 
-@@ -453,6 +508,9 @@ impl ChatWidget {
+@@ -349,6 +410,17 @@ impl ChatWidget {
+                 .microphone_channel
+                 .map(|channels| channels.as_slice().to_vec()),
+         };
++        #[cfg(windows)]
++        if self.realtime_conversation.dictation {
++            self.realtime_conversation.desktop = Some(desktop::Stream::start(
++                session_lock,
++                self.config.clone(),
++                selection,
++                self.realtime_conversation.microphone_muted,
++            ));
++            self.request_redraw();
++            return;
++        }
+         let app_event_tx = self.app_event_tx.clone();
+         let startup_abort = session_lock.start_media(move |abort_registration| {
+             let result =
+@@ -380,6 +452,12 @@ impl ChatWidget {
+         ) {
+             return;
+         }
++        #[cfg(windows)]
++        if self.realtime_conversation.desktop.is_some() {
++            self.reset_realtime_conversation();
++            self.request_redraw();
++            return;
++        }
+         self.capture_realtime_session_duration();
+         self.restore_all_undelivered_realtime_speech();
+
+@@ -453,6 +531,9 @@ impl ChatWidget {
              self.on_realtime_error(message, cause);
              return;
          }
@@ -1184,7 +1273,19 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          self.realtime_conversation.handle = Some(offer.handle);
          self.update_realtime_footer();
          self.refresh_terminal_title();
-@@ -607,10 +665,23 @@ impl ChatWidget {
+@@ -570,8 +651,9 @@ impl ChatWidget {
+
+     fn maybe_activate_realtime_conversation(&mut self) {
+         if self.realtime_conversation.phase != RealtimeConversationPhase::Starting
+-            || !self.realtime_conversation.backend_started
+-            || !self.realtime_conversation.webrtc_connected
++            || (!self.desktop_dictation_active()
++                && (!self.realtime_conversation.backend_started
++                    || !self.realtime_conversation.webrtc_connected))
+         {
+             return;
+         }
+@@ -607,10 +689,23 @@ impl ChatWidget {
          self.update_realtime_footer();
          self.frame_requester
              .schedule_frame_in(MICROPHONE_METER_INTERVAL);
@@ -1212,11 +1313,27 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      }
 
      pub(crate) fn is_current_realtime_attempt(
-@@ -626,7 +697,18 @@ impl ChatWidget {
+@@ -626,7 +721,34 @@ impl ChatWidget {
              && self.realtime_conversation.latest_input_was_voice
      }
 
++    fn desktop_dictation_active(&self) -> bool {
++        #[cfg(windows)]
++        {
++            self.realtime_conversation.desktop.is_some()
++        }
++        #[cfg(not(windows))]
++        {
++            false
++        }
++    }
++
 +    pub(super) fn note_dictation_draft_submitted(&mut self) {
++        #[cfg(windows)]
++        if let Some(stream) = self.realtime_conversation.desktop.as_mut() {
++            stream.submitted();
++            return;
++        }
 +        if self.realtime_conversation.dictation {
 +            // The transcript can finalize after Enter, even while the message is queued.
 +            self.realtime_conversation.dictation_sent_bytes =
@@ -1231,7 +1348,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          self.invalidate_realtime_voice_input();
          if self.realtime_conversation.phase == RealtimeConversationPhase::Active {
              self.realtime_conversation.pending_typed_input = Some(text.to_string());
-@@ -1317,6 +1399,40 @@ impl ChatWidget {
+@@ -1317,6 +1439,40 @@ impl ChatWidget {
      }
 
      pub(super) fn on_realtime_transcript_delta(&mut self, role: String, delta: String) {
@@ -1272,7 +1389,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive
              && !self.realtime_conversation.recover_late_transcripts
          {
-@@ -1460,6 +1576,68 @@ impl ChatWidget {
+@@ -1460,6 +1616,70 @@ impl ChatWidget {
      }
 
      pub(super) fn on_realtime_transcript_done(&mut self, role: String, mut text: String) {
@@ -1285,9 +1402,11 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
 +                let voice = &mut self.realtime_conversation;
 +                if !text.trim().is_empty() {
 +                    voice.dictation_retry_used = false;
-+                    if voice.dictation_retired_partial.as_deref().is_some_and(|partial| {
-+                        dictation_prefix_end(&text, partial).is_some()
-+                    }) {
++                    if voice
++                        .dictation_retired_partial
++                        .as_deref()
++                        .is_some_and(|partial| dictation_prefix_end(&text, partial).is_some())
++                    {
 +                        voice.dictation_retired_partial = None;
 +                        return;
 +                    }
@@ -1341,7 +1460,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if matches!(
              self.realtime_conversation.phase,
              RealtimeConversationPhase::Inactive | RealtimeConversationPhase::Stopping
-@@ -1690,6 +1868,12 @@ impl ChatWidget {
+@@ -1690,6 +1910,12 @@ impl ChatWidget {
      }
 
      fn finish_realtime_partial_transcripts(&mut self) {
@@ -1354,7 +1473,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if let Some((role, text)) = self.realtime_conversation.interleaved_transcript.take() {
              self.realtime_conversation.interleaved_transcript_cell = None;
              self.on_realtime_transcript_done(role, text);
-@@ -1758,10 +1942,22 @@ impl ChatWidget {
+@@ -1758,10 +1984,22 @@ impl ChatWidget {
          {
              self.record_realtime_failure(cause);
          }
@@ -1377,7 +1496,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      pub(super) fn on_realtime_conversation_closed(&mut self, reason: Option<String>) {
          self.stop_if_session_locked();
          if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive {
-@@ -1777,6 +1973,10 @@ impl ChatWidget {
+@@ -1777,6 +2015,10 @@ impl ChatWidget {
              == RealtimeConversationPhase::Starting
              && self.realtime_conversation.startup_retry == StartupRetry::Available
              && reason.as_deref() == Some("transport_closed");
@@ -1388,7 +1507,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping
              && reason.as_deref() != Some("requested")
          {
-@@ -1787,8 +1987,10 @@ impl ChatWidget {
+@@ -1787,8 +2029,10 @@ impl ChatWidget {
          self.restore_all_undelivered_realtime_speech();
          self.finish_realtime_partial_transcripts();
          let muted = self.realtime_conversation.microphone_muted;
@@ -1400,7 +1519,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
              thread_id.filter(|id| Some(*id) == self.thread_id())
          } else {
              None
-@@ -1813,6 +2015,9 @@ impl ChatWidget {
+@@ -1813,6 +2057,9 @@ impl ChatWidget {
              // The old backend is closed. A late peer result belongs to its attempt ID.
              self.realtime_conversation.startup_retry = StartupRetry::Used;
              self.realtime_conversation.microphone_muted = muted;
@@ -1410,7 +1529,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
              if retry_after_early_close {
                  self.add_info_message(
                      "Voice connection closed during startup. Retrying once.".into(),
-@@ -1826,7 +2031,11 @@ impl ChatWidget {
+@@ -1826,7 +2073,11 @@ impl ChatWidget {
              && reason != "error"
              && !(failed && reason == "requested")
          {
@@ -1423,11 +1542,366 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
              if self.app_event_tx.voice_only.load(Ordering::Relaxed) && reason != "requested" {
                  self.add_realtime_error(message);
              } else {
+diff --git a/codex-rs/tui/src/chatwidget/realtime/desktop.rs b/codex-rs/tui/src/chatwidget/realtime/desktop.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fde8e38d15aa2765772188e71c7dbe492f9e90b4
+--- /dev/null
++++ b/codex-rs/tui/src/chatwidget/realtime/desktop.rs
+@@ -0,0 +1,337 @@
++//! Desktop dictation owns only the microphone and the current draft. No agent turn is started.
++use super::*;
++use base64::Engine;
++use codex_websocket_client::{WebSocketConnection, WebSocketConnector};
++use futures::{SinkExt, StreamExt};
++use serde_json::{Value, json};
++use std::sync::{
++    Arc,
++    atomic::{AtomicBool, AtomicU16},
++};
++use tokio::sync::mpsc;
++use tokio::time::timeout;
++use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
++
++const URL: &str =
++    "wss://chatgpt.com/backend-api/dictation/stream?dictation_surface=composer&client_type=desktop";
++type Result<T> = std::result::Result<T, &'static str>;
++
++enum Event {
++    Ready,
++    Transcript {
++        id: String,
++        revision: u64,
++        text: String,
++        is_final: bool,
++    },
++    Error(&'static str),
++    Closed,
++}
++
++pub(super) struct Stream {
++    events: mpsc::Receiver<Event>,
++    muted: Arc<AtomicBool>,
++    peak: Arc<AtomicU16>,
++    abort: AbortHandle,
++    segments: super::segments::Segments,
++}
++
++impl Drop for Stream {
++    fn drop(&mut self) {
++        self.muted.store(true, Ordering::Release);
++        self.abort.abort();
++    }
++}
++
++impl Stream {
++    pub(super) fn start(
++        lock: &session_lock::SessionLock,
++        config: crate::legacy_core::config::Config,
++        selection: codex_realtime_webrtc::AudioDeviceSelection,
++        paused: bool,
++    ) -> Self {
++        let (tx, events) = mpsc::channel(128);
++        let muted = Arc::new(AtomicBool::new(paused));
++        let peak = Arc::new(AtomicU16::new(0));
++        let mic = muted.clone();
++        let meter = peak.clone();
++        let runtime = tokio::runtime::Handle::current();
++        let abort = lock.start_media(move |registration| {
++            runtime
++                .block_on(futures::future::Abortable::new(
++                    async move {
++                        let result = run(&config, selection, mic, meter, &tx).await;
++                        let _ = tx
++                            .send(match result {
++                                Ok(()) => Event::Closed,
++                                Err(message) => Event::Error(message),
++                            })
++                            .await;
++                    },
++                    registration,
++                ))
++                .ok();
++        });
++        Self {
++            events,
++            muted,
++            peak,
++            abort,
++            segments: Default::default(),
++        }
++    }
++
++    pub(super) fn mute(&self, muted: bool) {
++        self.muted.store(muted, Ordering::Release);
++    }
++
++    pub(super) fn submitted(&mut self) {
++        self.segments.submitted();
++    }
++}
++
++async fn connect(config: &crate::legacy_core::config::Config) -> Result<WebSocketConnection> {
++    let client = crate::realtime_call::Client::default();
++    let provider = client
++        .voice_provider(config)
++        .await
++        .map_err(|_| "Sign in with ChatGPT to dictate.")?;
++    let auth = provider
++        .auth()
++        .await
++        .filter(|a| a.is_chatgpt_auth())
++        .ok_or("Dictation requires a ChatGPT login.")?;
++    let token = auth
++        .get_token()
++        .map_err(|_| "ChatGPT authorization unavailable.")?;
++    let mut request = URL
++        .into_client_request()
++        .map_err(|_| "Invalid dictation address.")?;
++    let headers = request.headers_mut();
++    let mut bearer = http::HeaderValue::from_str(&format!("Bearer {token}"))
++        .map_err(|_| "Invalid ChatGPT credentials.")?;
++    bearer.set_sensitive(true);
++    headers.insert(http::header::AUTHORIZATION, bearer);
++    if let Some(id) = auth.get_account_id() {
++        headers.insert(
++            "chatgpt-account-id",
++            http::HeaderValue::from_str(&id).map_err(|_| "Invalid account identifier.")?,
++        );
++    }
++    headers.insert("originator", http::HeaderValue::from_static("codex_cli_rs"));
++    headers.insert(
++        "user-agent",
++        http::HeaderValue::from_static("Agent-Kit-Codex-CLI"),
++    );
++    let connector = WebSocketConnector::new(&config.http_client_factory())
++        .map_err(|_| "Cannot initialize dictation transport.")?;
++    connector
++        .connect(request, Default::default())
++        .await
++        .map(|(ws, _)| ws)
++        .map_err(|_| "Cannot connect to ChatGPT dictation.")
++}
++
++fn start_message(rate: u32, language: Option<&str>) -> Value {
++    let mut message = json!({"type":"session.start","config":{
++        "input_audio_format":"pcm16","sample_rate_hz":rate,"num_channels":1,
++        "max_buffer_size_bytes":4194304,"max_utterance_duration_ms":30000,"session_ttl_ms":300000,
++        "provider_mode":"streaming_sse","transcript_delivery_mode":"segment",
++        "vad":{"type":"server_vad","threshold":0.5,"prefix_padding_ms":300,"silence_duration_ms":500}
++    }});
++    if let Some(lang) = language.filter(|lang| !lang.is_empty() && *lang != "auto") {
++        message["config"]["language"] = json!(lang);
++    }
++    message
++}
++
++fn transcript(value: &Value) -> Option<Event> {
++    let is_final = match value["type"].as_str()? {
++        "transcript.segment" => false,
++        "transcript.final" => true,
++        _ => return None,
++    };
++    Some(Event::Transcript {
++        id: value["utterance_id"].as_str()?.to_owned(),
++        revision: value["revision"].as_u64()?,
++        text: value["text"].as_str()?.trim().to_owned(),
++        is_final,
++    })
++}
++
++async fn send(ws: &mut WebSocketConnection, message: Value) -> Result<()> {
++    timeout(
++        Duration::from_secs(8),
++        ws.send(Message::Text(message.to_string().into())),
++    )
++    .await
++    .map_err(|_| "Dictation send timed out.")?
++    .map_err(|_| "Dictation disconnected.")
++}
++
++async fn run(
++    config: &crate::legacy_core::config::Config,
++    selection: codex_realtime_webrtc::AudioDeviceSelection,
++    muted: Arc<AtomicBool>,
++    peak: Arc<AtomicU16>,
++    tx: &mpsc::Sender<Event>,
++) -> Result<()> {
++    let mut ws = timeout(Duration::from_secs(10), connect(config))
++        .await
++        .map_err(|_| "Dictation connection timed out.")??;
++    let (audio_tx, mut audio) = mpsc::channel(150);
++    let (_stream, rate) = crate::dictation_mic::start(selection, audio_tx, muted.clone(), peak)
++        .map_err(|_| "Cannot open the selected microphone.")?;
++    let language = std::env::var("CODEX_DICTATION_LANGUAGE").ok();
++    send(&mut ws, start_message(rate, language.as_deref())).await?;
++    let deadline = tokio::time::sleep(Duration::from_secs(10));
++    tokio::pin!(deadline);
++    let mut ready = false;
++    let mut paused = muted.load(Ordering::Acquire);
++    let mut tick = tokio::time::interval(Duration::from_millis(50));
++    loop {
++        tokio::select! {
++            _ = &mut deadline, if !ready => return Err("ChatGPT did not start dictation."),
++            _ = tick.tick(), if ready => {
++                let now = muted.load(Ordering::Acquire);
++                if now && !paused {
++                    // Finish speech detection on pause without transmitting muted input.
++                    let silence = vec![0u8; rate as usize / 5];
++                    for _ in 0..6 {
++                        send(&mut ws,json!({"type":"audio.append","audio":base64::engine::general_purpose::STANDARD.encode(&silence)})).await?;
++                    }
++                }
++                paused = now;
++            }
++            frame = audio.recv(), if ready => {
++                let pcm = frame.filter(|b|!b.is_empty()).ok_or("Dictation microphone stopped.")?;
++                if !muted.load(Ordering::Acquire) {
++                    let audio = base64::engine::general_purpose::STANDARD.encode(pcm);
++                    if send(&mut ws,json!({"type":"audio.append","audio":audio})).await.is_err() {
++                        return Ok(());
++                    }
++                }
++            }
++            incoming = ws.next() => {
++                let text = match incoming {
++                    Some(Ok(Message::Text(text))) => text,
++                    Some(Ok(Message::Close(_)))|None|Some(Err(_)) => return Ok(()),
++                    Some(Ok(Message::Ping(_))) => {ws.flush().await.map_err(|_|"Dictation disconnected.")?;continue;}
++                    _ => continue,
++                };
++                let value: Value = serde_json::from_str(&text).map_err(|_|"Invalid dictation response.")?;
++                match value["type"].as_str() {
++                    Some("session.started") => {ready=true;let _=tx.send(Event::Ready).await;}
++                    Some("session.closed"|"session.stop_requested") => return Ok(()),
++                    Some("session.error"|"transcript.failed"|"error") => return Err("ChatGPT dictation failed."),
++                    _ => if let Some(event) = transcript(&value) {let _=tx.send(event).await;},
++                }
++            }
++        }
++    }
++}
++
++impl ChatWidget {
++    pub(super) fn poll_dictation(&mut self) {
++        while let Some(stream) = self.realtime_conversation.desktop.as_mut() {
++            match stream.events.try_recv() {
++                Ok(Event::Ready) => self.maybe_activate_realtime_conversation(),
++                Ok(Event::Transcript {
++                    id,
++                    revision,
++                    text,
++                    is_final,
++                }) => {
++                    self.realtime_conversation.dictation_retry_used = false;
++                    self.bottom_pane.revise_dictation(|draft| {
++                        stream
++                            .segments
++                            .update(draft, &id, revision, &text, is_final)
++                    });
++                }
++                Ok(Event::Error(message)) => {
++                    self.on_realtime_error(message.to_string(), RealtimeFailureCause::Backend);
++                    return;
++                }
++                Ok(Event::Closed) | Err(mpsc::error::TryRecvError::Disconnected) => {
++                    self.on_realtime_conversation_closed(Some("transport_closed".into()));
++                    return;
++                }
++                Err(mpsc::error::TryRecvError::Empty) => {
++                    let peak = stream.peak.clone();
++                    self.refresh_realtime_audio_meters(Instant::now(), || {
++                        (peak.swap(0, Ordering::Relaxed), 0)
++                    });
++                    return;
++                }
++            }
++        }
++    }
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
++
++    #[tokio::test]
++    async fn desktop_dictation_revises_phrases_and_keeps_capturing_after_enter() {
++        let (mut chat, _sender, _events, mut ops) =
++            crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
++        super::super::tests::activate_voice_for_thread(&mut chat, ThreadId::new());
++        chat.realtime_conversation.backend_started = false;
++        chat.realtime_conversation.dictation = true;
++        let (tx, events) = mpsc::channel(10);
++        let muted = Arc::new(AtomicBool::new(false));
++        chat.realtime_conversation.desktop = Some(Stream {
++            events,
++            muted: muted.clone(),
++            peak: Arc::default(),
++            abort: AbortHandle::new_pair().0,
++            segments: Default::default(),
++        });
++        let emit = |id: &str, revision: u64, text: &str, kind: &str| {
++            let frame = json!({"type":kind,"utterance_id":id,"revision":revision,"text":text});
++            tx.try_send(transcript(&frame).unwrap()).unwrap();
++        };
++        emit("a", 1, "проверь BD", "transcript.segment");
++        chat.poll_dictation();
++        assert_eq!(chat.bottom_pane.composer_text(), "проверь BD");
++        emit("a", 2, "проверь БД", "transcript.segment");
++        emit("b", 1, "и логи", "transcript.segment");
++        emit("a", 2, "Проверь БД,", "transcript.final");
++        chat.poll_dictation();
++        assert_eq!(chat.bottom_pane.composer_text(), "Проверь БД, и логи");
++        chat.toggle_realtime_microphone();
++        assert!(muted.load(Ordering::Acquire));
++        chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
++        let AppCommand::UserTurn { items, .. } = ops.try_recv().unwrap() else {
++            panic!("expected immediate submission")
++        };
++        assert!(matches!(&items[..], [UserInput::Text{text,..}] if text=="Проверь БД, и логи"));
++        assert!(muted.load(Ordering::Acquire));
++        chat.toggle_realtime_microphone();
++        assert!(!muted.load(Ordering::Acquire));
++        emit("b", 2, "и логи.", "transcript.final");
++        emit("c", 1, "Что дальше?", "transcript.final");
++        chat.poll_dictation();
++        assert_eq!(chat.bottom_pane.composer_text(), "Что дальше?");
++        chat.stop_realtime_conversation();
++        assert!(muted.load(Ordering::Acquire));
++        assert!(ops.try_recv().is_err());
++    }
++
++    #[test]
++    fn desktop_dictation_requests_revisions_without_chat_context() {
++        let message = start_message(48000, Some("ru"));
++        assert_eq!(message["config"]["transcript_delivery_mode"], "segment");
++        assert_eq!(message["config"]["language"], "ru");
++        assert_eq!(message["config"]["vad"]["silence_duration_ms"], 500);
++        assert!(message.get("additional_context").is_none());
++        assert!(
++            start_message(24000, Some("auto"))["config"]
++                .get("language")
++                .is_none()
++        );
++        assert!(transcript(&json!({"type":"transcript.delta","text":"repeat"})).is_none());
++    }
++}
 diff --git a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
-index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b413daf36a 100644
+index e299500840cff2ae9413f24b42a5ac616f1d692d..47dd5d664e91a780eb2c197efebab7ab497cfb36 100644
 --- a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
-@@ -28,6 +28,9 @@ impl ChatWidget {
+@@ -20,6 +20,11 @@ impl ChatWidget {
+                 self.on_realtime_error(message, cause);
+                 return;
+             }
++        } else if self.desktop_dictation_active() {
++            #[cfg(windows)]
++            if let Some(stream) = &self.realtime_conversation.desktop {
++                stream.mute(muted);
++            }
+         } else if self.realtime_conversation.phase != RealtimeConversationPhase::Starting {
+             self.add_realtime_error("Start voice mode before muting the microphone.".to_string());
+             return;
+@@ -28,6 +33,9 @@ impl ChatWidget {
          self.realtime_conversation.microphone_muted = muted;
          self.realtime_conversation.microphone_level = 0;
          self.realtime_conversation.microphone_intensity = 0;
@@ -1437,7 +1911,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          if muted {
              self.realtime_conversation.microphone_history = VoiceAmplitudeHistory::default();
              for (microphone, _) in &mut self.realtime_conversation.audio_meter_history {
-@@ -59,6 +62,19 @@ impl ChatWidget {
+@@ -59,6 +67,19 @@ impl ChatWidget {
              }
      }
 
@@ -1457,7 +1931,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
      pub(super) fn release_realtime_speaker(&mut self) {
          let acknowledged = self
              .realtime_conversation
-@@ -66,9 +82,7 @@ impl ChatWidget {
+@@ -66,9 +87,7 @@ impl ChatWidget {
              .take()
              .is_some();
          self.realtime_conversation.speaker_suppression_generation = None;
@@ -1468,7 +1942,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          if acknowledged {
              self.update_realtime_footer();
          }
-@@ -110,8 +124,17 @@ impl ChatWidget {
+@@ -110,8 +129,17 @@ impl ChatWidget {
      pub(super) fn suppress_realtime_speaker(&mut self) {
          self.realtime_conversation.speaker_suppression_generation =
              Some(self.realtime_conversation.input_generation);
@@ -1487,7 +1961,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          }
          self.realtime_conversation.speaker_level = 0;
          self.realtime_conversation.speaker_intensity = 0;
-@@ -119,7 +142,6 @@ impl ChatWidget {
+@@ -119,7 +147,6 @@ impl ChatWidget {
              *speaker = 0;
          }
          self.realtime_conversation.speaker_active_until = None;
@@ -1495,7 +1969,19 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
      }
 
      pub(super) fn resume_realtime_speaker_for(&mut self, role: &str, text: &str) {
-@@ -252,7 +274,17 @@ impl ChatWidget {
+@@ -142,6 +169,11 @@ impl ChatWidget {
+         ) {
+             return;
+         }
++        #[cfg(windows)]
++        if self.desktop_dictation_active() {
++            self.poll_dictation();
++            return;
++        }
+         let Some(handle) = self.realtime_conversation.handle.as_ref() else {
+             return;
+         };
+@@ -252,7 +284,17 @@ impl ChatWidget {
          }
 
          let activity = if self.realtime_conversation.phase == RealtimeConversationPhase::Starting {
@@ -1514,7 +2000,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          } else if self.realtime_conversation.microphone_muted {
              "muted"
          } else if self
-@@ -273,6 +305,10 @@ impl ChatWidget {
+@@ -273,6 +315,10 @@ impl ChatWidget {
          };
          self.bottom_pane.set_voice_strip(Some(VoiceStripState {
              mute_hint: self.chat_keymap.voice_mute_hint(),
@@ -1575,6 +2061,329 @@ index f0efff94d216efbd3fd902a773420d2e88206ffe..5c65e8bd382d3b3b68de90716e348791
      › typed
      ");
  }
+diff --git a/codex-rs/tui/src/chatwidget/realtime/segments.rs b/codex-rs/tui/src/chatwidget/realtime/segments.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..46d208f5f08d42d9ff1bb5266400d7d69ff6eeaf
+--- /dev/null
++++ b/codex-rs/tui/src/chatwidget/realtime/segments.rs
+@@ -0,0 +1,317 @@
++use std::ops::Range;
++
++#[derive(Default)]
++pub(super) struct Segments {
++    entries: Vec<Segment>,
++    draft: String,
++}
++
++struct Segment {
++    id: String,
++    revision: u64,
++    final_: bool,
++    text: String,
++    submitted: Option<String>,
++    range: Option<Range<usize>>,
++}
++
++impl Segments {
++    pub(super) fn update(
++        &mut self,
++        current: &str,
++        id: &str,
++        revision: u64,
++        text: &str,
++        is_final: bool,
++    ) -> Option<(Range<usize>, String)> {
++        self.reconcile(current);
++        let index = if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {
++            let entry = &mut self.entries[index];
++            if revision < entry.revision
++                || (entry.final_ && !is_final)
++                || (revision == entry.revision && (entry.final_ || !is_final))
++            {
++                return None;
++            }
++            entry.revision = revision;
++            entry.final_ = is_final;
++            entry.text = text.to_owned();
++            index
++        } else {
++            self.entries.push(Segment {
++                id: id.to_owned(),
++                revision,
++                final_: is_final,
++                text: text.to_owned(),
++                submitted: None,
++                range: Some(current.len()..current.len()),
++            });
++            self.entries.len() - 1
++        };
++
++        let entry = &self.entries[index];
++        let range = entry.range.clone()?;
++        let text = match &entry.submitted {
++            Some(prefix) => unsent_suffix(prefix, &entry.text)?,
++            None => entry.text.as_str(),
++        };
++        let mut replacement = String::new();
++        if !text.is_empty()
++            && current[..range.start]
++                .chars()
++                .next_back()
++                .is_some_and(|ch| !ch.is_whitespace())
++        {
++            replacement.push(' ');
++        }
++        replacement.push_str(text);
++        if !text.is_empty()
++            && current[range.end..]
++                .chars()
++                .next()
++                .is_some_and(|ch| !ch.is_whitespace())
++        {
++            replacement.push(' ');
++        }
++        if &current[range.clone()] == replacement.as_str() {
++            return None;
++        }
++
++        // Ranges include their leading separator so later revisions cannot accumulate spaces.
++        for (other_index, other) in self.entries.iter_mut().enumerate() {
++            if other_index == index {
++                continue;
++            }
++            if let Some(other_range) = &mut other.range
++                && (other_range.start > range.start
++                    || (other_range.start == range.start && other_index > index))
++            {
++                other_range.start = other_range.start - range.len() + replacement.len();
++                other_range.end = other_range.end - range.len() + replacement.len();
++            }
++        }
++        self.entries[index].range = Some(range.start..range.start + replacement.len());
++        self.draft.replace_range(range.clone(), &replacement);
++        Some((range, replacement))
++    }
++
++    pub(super) fn submitted(&mut self) {
++        for entry in &mut self.entries {
++            entry.submitted = Some(entry.text.clone());
++            // Keep the relative order of late words and phrases already in the next draft.
++            entry.range = entry.range.as_ref().map(|_| 0..0);
++        }
++        self.draft.clear();
++    }
++
++    fn reconcile(&mut self, current: &str) {
++        if self.draft == current {
++            return;
++        }
++        let start = self
++            .draft
++            .chars()
++            .zip(current.chars())
++            .take_while(|(a, b)| a == b)
++            .map(|(ch, _)| ch.len_utf8())
++            .sum::<usize>();
++        let suffix = self.draft[start..]
++            .chars()
++            .rev()
++            .zip(current[start..].chars().rev())
++            .take_while(|(a, b)| a == b)
++            .map(|(ch, _)| ch.len_utf8())
++            .sum::<usize>();
++        let old_end = self.draft.len() - suffix;
++        let new_end = current.len() - suffix;
++        for entry in &mut self.entries {
++            let Some(range) = &mut entry.range else {
++                continue;
++            };
++            if old_end <= range.start {
++                range.start = range.start - old_end + new_end;
++                range.end = range.end - old_end + new_end;
++            } else if start < range.end {
++                // A manual edit owns this segment from now on, including deliberate deletion.
++                entry.range = None;
++            }
++        }
++        self.draft = current.to_owned();
++    }
++}
++
++fn unsent_suffix<'a>(submitted: &str, text: &'a str) -> Option<&'a str> {
++    let words = |value: &str| {
++        value
++            .split(|ch: char| !ch.is_alphanumeric())
++            .filter(|word| !word.is_empty())
++            .map(str::to_lowercase)
++            .collect::<Vec<_>>()
++    };
++    let prefix = words(submitted);
++    if !words(text).starts_with(&prefix) {
++        return None;
++    }
++    let mut previous_was_word = false;
++    let mut count = 0;
++    for (offset, ch) in text.char_indices() {
++        let is_word = ch.is_alphanumeric();
++        if is_word && !previous_was_word {
++            if count == prefix.len() {
++                return Some(&text[offset..]);
++            }
++            count += 1;
++        }
++        previous_was_word = is_word;
++    }
++    Some("")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::Segments;
++
++    fn update(
++        segments: &mut Segments,
++        draft: &mut String,
++        id: &str,
++        revision: u64,
++        text: &str,
++        final_: bool,
++    ) {
++        if let Some((range, replacement)) = segments.update(draft, id, revision, text, final_) {
++            draft.replace_range(range, &replacement);
++        }
++    }
++
++    #[test]
++    fn revises_an_older_phrase_after_the_next_phrase_starts() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "hello world", false);
++        update(&mut segments, &mut draft, "b", 1, "next phrase", false);
++        update(&mut segments, &mut draft, "a", 2, "Hello, world!", true);
++        update(&mut segments, &mut draft, "b", 2, "Next phrase.", true);
++        assert_eq!(draft, "Hello, world! Next phrase.");
++    }
++
++    #[test]
++    fn preserves_manual_edits_but_still_updates_other_segments() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "hello", false);
++        draft = "my edit".to_owned();
++        update(&mut segments, &mut draft, "a", 2, "Hello!", true);
++        update(&mut segments, &mut draft, "b", 1, "next", true);
++        assert_eq!(draft, "my edit next");
++    }
++
++    #[test]
++    fn tracks_manual_prefix_and_suffix_without_overwriting_them() {
++        let mut segments = Segments::default();
++        let mut draft = "typed: ".to_owned();
++        update(&mut segments, &mut draft, "a", 1, "привет", false);
++        draft.insert_str(0, "prefix ");
++        draft.push_str(" suffix");
++        update(&mut segments, &mut draft, "a", 2, "Привет!", true);
++        // Two separate edits between events overlap the observed segment conservatively.
++        assert_eq!(draft, "prefix typed: привет suffix");
++    }
++
++    #[test]
++    fn shifts_unicode_ranges_after_a_manual_prefix() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "привет", false);
++        draft.insert_str(0, "👋 ");
++        update(&mut segments, &mut draft, "a", 2, "Привет!", true);
++        assert_eq!(draft, "👋 Привет!");
++    }
++
++    #[test]
++    fn preserves_a_manual_suffix_and_deliberate_deletion() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "hello", false);
++        draft.push_str(" (typed)");
++        update(&mut segments, &mut draft, "a", 2, "Hello!", false);
++        assert_eq!(draft, "Hello! (typed)");
++        draft.clear();
++        update(&mut segments, &mut draft, "a", 3, "Hello again!", true);
++        assert!(draft.is_empty());
++    }
++
++    #[test]
++    fn ignores_stale_and_repeated_final_events() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 2, "new", false);
++        update(&mut segments, &mut draft, "a", 1, "old", false);
++        update(&mut segments, &mut draft, "a", 3, "New.", true);
++        update(&mut segments, &mut draft, "a", 3, "duplicate", true);
++        assert_eq!(draft, "New.");
++    }
++
++    #[test]
++    fn late_final_only_adds_unsent_words_in_phrase_order() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "hello world", false);
++        segments.submitted();
++        draft.clear();
++        update(&mut segments, &mut draft, "b", 1, "next phrase", false);
++        update(
++            &mut segments,
++            &mut draft,
++            "a",
++            2,
++            "Hello, world! More words.",
++            true,
++        );
++        assert_eq!(draft, "More words. next phrase");
++    }
++
++    #[test]
++    fn late_corrections_never_repeat_submitted_text() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "hello world", false);
++        segments.submitted();
++        draft.clear();
++        update(&mut segments, &mut draft, "a", 2, "Hello, world!", true);
++        assert!(draft.is_empty());
++    }
++
++    #[test]
++    fn a_changed_submitted_prefix_does_not_duplicate_a_phrase() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "hello word", false);
++        segments.submitted();
++        draft.clear();
++        update(
++            &mut segments,
++            &mut draft,
++            "a",
++            2,
++            "hello world and more",
++            true,
++        );
++        assert!(draft.is_empty());
++    }
++
++    #[test]
++    fn repeated_enter_advances_the_submitted_prefix() {
++        let mut segments = Segments::default();
++        let mut draft = String::new();
++        update(&mut segments, &mut draft, "a", 1, "one", false);
++        segments.submitted();
++        draft.clear();
++        update(&mut segments, &mut draft, "a", 2, "one two", false);
++        assert_eq!(draft, "two");
++        segments.submitted();
++        draft.clear();
++        update(&mut segments, &mut draft, "a", 3, "One, two three.", true);
++        assert_eq!(draft, "three.");
++    }
++}
 diff --git a/codex-rs/tui/src/chatwidget/realtime/snapshots/codex_tui__chatwidget__realtime__tests__recording_controls_tests__voice_footer_renders_the_main_conversation_states.snap b/codex-rs/tui/src/chatwidget/realtime/snapshots/codex_tui__chatwidget__realtime__tests__recording_controls_tests__voice_footer_renders_the_main_conversation_states.snap
 index 473941e37e24451be2e1e6d97d879ba68212952e..b763134c54cfc11c7a0392748ed959ef154949dc 100644
 --- a/codex-rs/tui/src/chatwidget/realtime/snapshots/codex_tui__chatwidget__realtime__tests__recording_controls_tests__voice_footer_renders_the_main_conversation_states.snap
@@ -1965,6 +2774,199 @@ index 8ff6abc22136e467b0ac07ad445eb417a28cc2e9..b6a8baf44de789b670228ae56be7bba8
  #[tokio::test]
  async fn normal_voice_close_renders_the_ended_message() {
      let (mut chat, _sender, mut events, _ops) = make_chatwidget_manual_with_sender().await;
+diff --git a/codex-rs/tui/src/dictation_mic.rs b/codex-rs/tui/src/dictation_mic.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c678a129ac8896f56d7d1013b94c426f8d7ade1
+--- /dev/null
++++ b/codex-rs/tui/src/dictation_mic.rs
+@@ -0,0 +1,187 @@
++//! Input-only PCM capture for dictation; no speaker stream or voice service is opened.
++
++use std::sync::Arc;
++use std::sync::atomic::AtomicBool;
++use std::sync::atomic::AtomicU16;
++use std::sync::atomic::Ordering;
++
++use codex_realtime_webrtc::AudioDeviceSelection;
++use color_eyre::eyre::Result;
++use color_eyre::eyre::bail;
++use color_eyre::eyre::eyre;
++use cpal::FromSample;
++use cpal::Sample;
++use cpal::SampleFormat;
++use cpal::SizedSample;
++use cpal::traits::DeviceTrait;
++use cpal::traits::HostTrait;
++use cpal::traits::StreamTrait;
++use tokio::sync::mpsc;
++
++pub(crate) fn start(
++    selection: AudioDeviceSelection,
++    tx: mpsc::Sender<Vec<u8>>,
++    muted: Arc<AtomicBool>,
++    peak: Arc<AtomicU16>,
++) -> Result<(cpal::Stream, u32)> {
++    let host = cpal::default_host();
++    let device = if let Some(name) = selection.microphone {
++        host.input_devices()?.find(|device| {
++            device
++                .description()
++                .is_ok_and(|description| description.name() == name)
++                && device.default_input_config().is_ok()
++        })
++    } else {
++        host.default_input_device()
++    }
++    .ok_or_else(|| eyre!("selected microphone unavailable"))?;
++    let supported = device.default_input_config()?;
++    let config = supported.config();
++    let mut channels: Vec<usize> = selection.channel.map_or_else(
++        || (0..usize::from(config.channels)).collect(),
++        |selected| {
++            selected
++                .into_iter()
++                .map(|channel| usize::from(channel.get() - 1))
++                .collect()
++        },
++    );
++    if channels.is_empty()
++        || channels
++            .iter()
++            .any(|channel| *channel >= usize::from(config.channels))
++    {
++        bail!("selected microphone channels unavailable");
++    }
++    channels.sort_unstable();
++    channels.dedup();
++    if config.sample_rate == 0 {
++        bail!("invalid microphone sample rate");
++    }
++    macro_rules! build {
++        ($sample:ty) => {
++            build_input::<$sample>(&device, config, channels, tx, muted, peak)?
++        };
++    }
++    let stream = match supported.sample_format() {
++        SampleFormat::I8 => build!(i8),
++        SampleFormat::I16 => build!(i16),
++        SampleFormat::I24 => build!(cpal::I24),
++        SampleFormat::I32 => build!(i32),
++        SampleFormat::I64 => build!(i64),
++        SampleFormat::U8 => build!(u8),
++        SampleFormat::U16 => build!(u16),
++        SampleFormat::U24 => build!(cpal::U24),
++        SampleFormat::U32 => build!(u32),
++        SampleFormat::U64 => build!(u64),
++        SampleFormat::F32 => build!(f32),
++        SampleFormat::F64 => build!(f64),
++        _ => return Err(eyre!("unsupported microphone sample format")),
++    };
++    stream.play()?;
++    Ok((stream, config.sample_rate))
++}
++
++fn mono<T: Copy>(frame: &[T], channels: &[usize]) -> Result<(i16, u16)>
++where
++    f32: FromSample<T>,
++{
++    let sample = channels
++        .iter()
++        .map(|index| f32::from_sample(frame[*index]))
++        .sum::<f32>()
++        / channels.len() as f32;
++    if !sample.is_finite() {
++        bail!("invalid microphone sample");
++    }
++    let sample = sample.clamp(-1.0, 1.0);
++    Ok((
++        (sample * 32768.0).clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16,
++        (sample.abs() * f32::from(u16::MAX)) as u16,
++    ))
++}
++
++fn fail(tx: &mpsc::Sender<Vec<u8>>, failed: &AtomicBool, runtime: &tokio::runtime::Handle) {
++    if !failed.swap(true, Ordering::AcqRel) {
++        let tx = tx.clone();
++        // The bounded queue can be full; deliver its failure sentinel without blocking WASAPI.
++        runtime.spawn(async move {
++            let _ = tx.send(Vec::new()).await;
++        });
++    }
++}
++
++fn build_input<T>(
++    device: &cpal::Device,
++    config: cpal::StreamConfig,
++    channels: Vec<usize>,
++    tx: mpsc::Sender<Vec<u8>>,
++    muted: Arc<AtomicBool>,
++    peak: Arc<AtomicU16>,
++) -> Result<cpal::Stream>
++where
++    T: SizedSample,
++    f32: FromSample<T>,
++{
++    let runtime = tokio::runtime::Handle::try_current()?;
++    let failed = Arc::new(AtomicBool::new(false));
++    let error_tx = tx.clone();
++    let error_failed = failed.clone();
++    let error_runtime = runtime.clone();
++    let frame_bytes = ((config.sample_rate / 50).max(1) as usize) * 2;
++    let mut pending = Vec::with_capacity(frame_bytes);
++    Ok(device.build_input_stream(
++        config,
++        move |data: &[T], _: &cpal::InputCallbackInfo| {
++            if muted.load(Ordering::Acquire) || failed.load(Ordering::Acquire) {
++                pending.clear();
++                peak.store(0, Ordering::Release);
++                return;
++            }
++            for frame in data.chunks_exact(usize::from(config.channels)) {
++                let Ok((sample, level)) = mono(frame, &channels) else {
++                    pending.clear();
++                    fail(&tx, &failed, &runtime);
++                    return;
++                };
++                pending.extend_from_slice(&sample.to_le_bytes());
++                peak.fetch_max(level, Ordering::Relaxed);
++                if pending.len() == frame_bytes {
++                    if muted.load(Ordering::Acquire) {
++                        pending.clear();
++                        peak.store(0, Ordering::Release);
++                        return;
++                    }
++                    let frame = std::mem::replace(&mut pending, Vec::with_capacity(frame_bytes));
++                    if tx.try_send(frame).is_err() {
++                        fail(&tx, &failed, &runtime);
++                        return;
++                    }
++                }
++            }
++        },
++        move |error| {
++            if error.kind() != cpal::ErrorKind::Xrun {
++                fail(&error_tx, &error_failed, &error_runtime);
++            }
++        },
++        None,
++    )?)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn mixes_selected_channels_and_converts_pcm_and_peak() {
++        assert_eq!(mono(&[0.25_f32, -0.5, 1.0], &[1]).unwrap(), (-16384, 32767));
++        assert_eq!(mono(&[-1.0_f32, 1.0], &[0, 1]).unwrap(), (0, 0));
++        assert_eq!(mono(&[2.0_f32], &[0]).unwrap(), (32767, 65535));
++        assert_eq!(mono(&[-2.0_f32], &[0]).unwrap().0.to_le_bytes(), [0, 128]);
++        assert_eq!(mono(&[i16::MIN], &[0]).unwrap(), (i16::MIN, 65535));
++        assert_eq!(mono(&[32768_u16], &[0]).unwrap(), (0, 0));
++        assert!(mono(&[f32::NAN], &[0]).is_err());
++    }
++}
 diff --git a/codex-rs/tui/src/keymap.rs b/codex-rs/tui/src/keymap.rs
 index b70728921f4b38c58df0cb9fcb3427fa2ef7d99e..127eb3d5e55f0ad8a05dcaf857c4b3c54689c1f9 100644
 --- a/codex-rs/tui/src/keymap.rs
@@ -2166,6 +3168,19 @@ index eb7a243fa0b152754df03ecdd630b399240532bd..0141ecd5e83cf5fe0bfeb07aa9a411ab
      }
      composer "Composer" {
          submit => "Submit the current composer draft.",
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+index c62cd8f6c1377ec7ad74f8dc0d5108d44b924629..bbbb5c938344975b40bdee91e3de973e2d96de52 100644
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -145,6 +145,8 @@ mod image_decode;
+ mod markdown_copy;
+ mod permission_discovery;
+ mod pets;
++#[cfg(windows)]
++mod dictation_mic;
+ mod realtime_call;
+ mod security_setup;
+ mod worktree_browser;
 diff --git a/codex-rs/tui/src/realtime_call.rs b/codex-rs/tui/src/realtime_call.rs
 index 65fe27a5b7abd19a5bfa27683818ecdfaf98b179..e50b2561155b162b38ea25122425da80c4b26a2f 100644
 --- a/codex-rs/tui/src/realtime_call.rs

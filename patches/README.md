@@ -19,7 +19,9 @@ Alongside the native command-backed footer, the Codex patch includes:
 4. Shift+Tab toggles Plan ↔ Auto (Full Access) without a confirmation modal while idle, including Windows terminals reporting Tab+Shift. The built-in Plan indicator is hidden when the custom footer is active; the JSON payload carries `mode`, and our renderer places the mode line last with spacing before it.
 5. Subagent v2 spawn uses a `readonly-`/`plan-` task name prefix to restrict the child, never to escalate permissions. The prefix is stripped before native name validation (lowercase letters, digits, underscores); subsequent calls use the returned path. V1 has no task name and remains stock. Guidance is sent as separate developer instructions, outside tool schemas and descriptions.
 6. Codex's status-line `max_lines` defaults to 32 as a safety ceiling; the footer's `maxLines` option controls its actual content row budget.
-7. The idle composer shows F9 for V3 dictation and F8 for voice mode. Dictation updates the draft live and applies final word corrections to unsent text. F9 pauses or resumes recording. Enter submits the current draft immediately while capture continues. Late words can appear in the next draft. After a lost transport, dictation tries one new call with the same draft and pause state. A new transcript re-arms recovery. In `/voice`, F9 toggles the microphone and F10 toggles speaker playback. Set `tui.keymap.chat.toggle_voice_speaker_mute` to change F10. The speaker control follows the voice session across threads and shares the same transcript path in either mute state. Both modes show F8 to stop. Speaker control improvements adapted from [booxter/nix](https://github.com/booxter/nix/commit/9e758f056a32d62f907f1916b35a426ce61b78cc). Start with `codex --no-daemon` when your shared app-server is stock.
+7. On Windows, F9 uses the ChatGPT desktop dictation stream with the signed-in ChatGPT account. The CLI captures mono PCM audio from the selected microphone and sends it directly to ChatGPT. It requests segment revisions and a 500 ms silence threshold. Language detection is automatic unless `CODEX_DICTATION_LANGUAGE` specifies a language code. This protocol is undocumented and can change. There is no API-key fallback. Outside Windows, the patch retains V3 dictation.
+
+   F9 pauses or resumes dictation. Enter submits the current draft immediately while capture continues. The CLI updates unsent phrases by ID and revision, preserves manual edits and keeps late words when the submitted prefix still matches. F8 stops dictation or toggles conversational voice. In `/voice`, F9 toggles the microphone and F10 toggles speaker playback. Set `tui.keymap.chat.toggle_voice_speaker_mute` to change F10. Speaker control improvements adapted from [booxter/nix](https://github.com/booxter/nix/commit/9e758f056a32d62f907f1916b35a426ce61b78cc).
 8. On Windows, oversized legacy notifications keep their routing fields and carry bounded text previews within the process argument limit.
 
 ## Prerequisites / Требования
@@ -79,9 +81,11 @@ The manifest is the source of feature IDs, English/Russian descriptions, orderin
 | `statusline.patch` | — | Native footer / нативный футер, payload, max_lines 32, hidden Plan indicator, config tests |
 | `full-diff.patch` | — | Full compact diffs / полные компактные диффы (booxter) |
 | `exec-timing.patch` | — | Elapsed time and live line counts / время и строки вывода |
+| `background-terminal.patch` | — | Ctrl+B releases a resumable shell wait and notifies the agent on exit / Ctrl+B отправляет команду в фон и уведомляет агента о завершении |
 | `capacity-retry.patch` | — | Capacity backoff and stream retry limit 10 / повторы (booxter) |
 | `interaction-modes.patch` | statusline | Plan ↔ Auto, Windows Shift+Tab, payload mode, combined permission update |
 | `restricted-subagents.patch` | — | `readonly-`/`plan-` task name prefix / префикс имени задачи |
+| `dictation.patch` | — | Streaming F9 dictation and voice controls / потоковая диктовка F9 и управление голосовым режимом |
 
 ```sh
 npm test

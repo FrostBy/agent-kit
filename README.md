@@ -92,6 +92,8 @@ The footer uses the Claude layout with data from native CLI JSON and ends with a
 
 The footer tree follows live agent events and shows activity, elapsed time and reported tokens as space allows. Open an agent to see its direct children and peers. Collapsed branches count visible descendants in `(+N)`. Successful agents leave the footer immediately. Failed or stopped rows stay for 30 seconds, and an open agent transcript stays visible. Use `/subagents` to reopen a finished agent. In fullscreen mode, hover to highlight a row and click to open it. Alt+Left/Right switches threads on an empty draft. V2 spawned subagents support viewing their chat history.
 
+When `(ctrl+b to run in background)` appears under a command, press Ctrl+B to let the agent continue. The terminal stays alive and the agent receives its exit status automatically. The shortcut applies to resumable shell commands and waits for terminal output. Outside those waits Ctrl+B retains its normal cursor action. The `background-terminal` patch requires matching CLI and app-server builds. Use `codex --no-daemon` to run with the bundled server.
+
 Details in [patches/README.md](patches/README.md): what each patch adds, build/install internals, paths and limitations.
 
 ### Dictation and voice
@@ -102,7 +104,9 @@ The `dictation` patch adds the default shortcuts below.
 - **Enter** sends the visible draft immediately. Capture keeps its current state, and late words appear in the next draft.
 - **F8** starts voice mode or stops either active mode. **F10** toggles speaker playback in voice mode and can be reassigned in `/keymap`.
 
-Dictation tries one replacement call after a connection loss and preserves the draft and pause state. Open a new Codex window after installing an updated build. Use `codex --no-daemon` for dictation when the shared app-server runs an unpatched build.
+On Windows, F9 uses ChatGPT's streaming dictation with your ChatGPT login. It sends microphone audio to ChatGPT and revises each phrase in the draft during pauses. The client requests a 500 ms silence threshold. Set `CODEX_DICTATION_LANGUAGE=ru` to specify Russian or leave it unset for automatic detection. The desktop protocol is undocumented and may change. There is no API-key fallback. F8 voice conversations still use Realtime V3.
+
+Dictation retries once after a connection loss and keeps the draft and pause state. Open a new Codex window after installing an updated build.
 
 <details>
 <summary><b>Standalone log inspector (legacy mode)</b></summary>

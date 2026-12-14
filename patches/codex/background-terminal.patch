@@ -1,0 +1,1084 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
+index 32d49c03052c774bd100f08efbf5bbb931602443..48ec3802e9f54a30538c73dce36bc20d479a924f 100644
+--- a/codex-rs/app-server-protocol/src/protocol/common.rs
++++ b/codex-rs/app-server-protocol/src/protocol/common.rs
+@@ -822,6 +822,12 @@ client_request_definitions! {
+         serialization: thread_id(params.thread_id),
+         response: v2::ThreadBackgroundTerminalsTerminateResponse,
+     },
++    #[experimental("thread/backgroundTerminal/detach")]
++    ThreadBackgroundTerminalDetach => "thread/backgroundTerminal/detach" {
++        params: v2::ThreadBackgroundTerminalDetachParams,
++        serialization: thread_id(params.thread_id),
++        response: v2::ThreadBackgroundTerminalDetachResponse,
++    },
+     ThreadRevert => "thread/revert" {
+         params: v2::ThreadRevertParams,
+         serialization: thread_id(params.thread_id),
+@@ -2182,6 +2188,8 @@ server_notification_definitions! {
+     ProcessExited => "process/exited" (v2::ProcessExitedNotification),
+     CommandExecutionOutputDelta => "item/commandExecution/outputDelta" (v2::CommandExecutionOutputDeltaNotification),
+     TerminalInteraction => "item/commandExecution/terminalInteraction" (v2::TerminalInteractionNotification),
++    #[experimental("thread/backgroundTerminal/wait")]
++    ThreadBackgroundTerminalWait => "thread/backgroundTerminal/wait" (v2::ThreadBackgroundTerminalWaitNotification),
+     /// Deprecated legacy apply_patch output stream notification.
+     FileChangeOutputDelta => "item/fileChange/outputDelta" (v2::FileChangeOutputDeltaNotification),
+     FileChangePatchUpdated => "item/fileChange/patchUpdated" (v2::FileChangePatchUpdatedNotification),
+@@ -4217,6 +4225,29 @@ mod tests {
+         Ok(())
+     }
+
++    #[test]
++    fn serialize_thread_background_terminal_detach() -> Result<()> {
++        let request = ClientRequest::ThreadBackgroundTerminalDetach {
++            request_id: RequestId::Integer(8),
++            params: v2::ThreadBackgroundTerminalDetachParams {
++                thread_id: "thr_123".to_string(),
++                process_id: "42".to_string(),
++            },
++        };
++        assert_eq!(
++            json!({
++                "method": "thread/backgroundTerminal/detach",
++                "id": 8,
++                "params": {
++                    "threadId": "thr_123",
++                    "processId": "42"
++                }
++            }),
++            serde_json::to_value(&request)?,
++        );
++        Ok(())
++    }
++
+     #[test]
+     fn serialize_thread_realtime_start() -> Result<()> {
+         let request = ClientRequest::ThreadRealtimeStart {
+diff --git a/codex-rs/app-server-protocol/src/protocol/event_mapping.rs b/codex-rs/app-server-protocol/src/protocol/event_mapping.rs
+index 323b9f0bfd6f4a58ff5b2b63fdc03477863d3085..3f1a81b4db2ca16da527ec1d4ab4694f2f47dcfe 100644
+--- a/codex-rs/app-server-protocol/src/protocol/event_mapping.rs
++++ b/codex-rs/app-server-protocol/src/protocol/event_mapping.rs
+@@ -17,6 +17,7 @@ use crate::protocol::v2::ReasoningSummaryPartAddedNotification;
+ use crate::protocol::v2::ReasoningSummaryTextDeltaNotification;
+ use crate::protocol::v2::ReasoningTextDeltaNotification;
+ use crate::protocol::v2::TerminalInteractionNotification;
++use crate::protocol::v2::ThreadBackgroundTerminalWaitNotification;
+ use crate::protocol::v2::ThreadItemPayload;
+ use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem as CoreDynamicToolCallOutputContentItem;
+ use codex_protocol::protocol::EventMsg;
+@@ -466,6 +467,15 @@ pub fn item_event_to_server_notification(
+                 stdin: terminal_event.stdin,
+             })
+         }
++        EventMsg::BackgroundTerminalWait(event) => {
++            ServerNotification::ThreadBackgroundTerminalWait(
++                ThreadBackgroundTerminalWaitNotification {
++                    thread_id,
++                    process_id: event.process_id,
++                    waiting: event.waiting,
++                },
++            )
++        }
+         EventMsg::ExecCommandEnd(exec_command_end_event) => {
+             ServerNotification::ItemCompleted(ItemCompletedNotification::new(
+                 thread_id,
+@@ -489,6 +499,28 @@ mod tests {
+     use codex_protocol::protocol::ExecOutputStream;
+     use pretty_assertions::assert_eq;
+
++    #[test]
++    fn background_terminal_wait_maps_to_thread_notification() {
++        for waiting in [true, false] {
++            let notification = item_event_to_server_notification(
++                EventMsg::BackgroundTerminalWait(
++                    codex_protocol::protocol::BackgroundTerminalWaitEvent {
++                        process_id: "42".to_string(),
++                        waiting,
++                    },
++                ),
++                "thread-1",
++                "turn-1",
++            );
++            let ServerNotification::ThreadBackgroundTerminalWait(payload) = notification else {
++                panic!("unexpected notification");
++            };
++            assert_eq!(payload.thread_id, "thread-1");
++            assert_eq!(payload.process_id, "42");
++            assert_eq!(payload.waiting, waiting);
++        }
++    }
++
+     #[test]
+     fn assistant_completion_count_is_optional_envelope_metadata() {
+         let item = codex_protocol::items::TurnItem::AgentMessage(
+diff --git a/codex-rs/app-server-protocol/src/protocol/v2/thread.rs b/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
+index 03349ac985ae19ea4b85b97aaf52a103c2ceadc4..bb800a3a30556f618b55b3d4d3b559407506c27d 100644
+--- a/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
+@@ -1392,6 +1392,30 @@ pub struct ThreadBackgroundTerminalsTerminateResponse {
+     pub terminated: bool,
+ }
+
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct ThreadBackgroundTerminalDetachParams {
++    pub thread_id: String,
++    pub process_id: String,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct ThreadBackgroundTerminalDetachResponse {
++    pub detached: bool,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct ThreadBackgroundTerminalWaitNotification {
++    pub thread_id: String,
++    pub process_id: String,
++    pub waiting: bool,
++}
++
+ /// Replace a paginated thread's durable history with the prefix before one turn.
+ ///
+ /// This only changes persisted conversation history. It does not revert local file changes.
+diff --git a/codex-rs/app-server/src/bespoke_event_handling.rs b/codex-rs/app-server/src/bespoke_event_handling.rs
+index 5aed2c695176576c81a103fbee8e57ba7358902d..685a60b8ee158d934f14df7138c89cb9e5cdb054 100644
+--- a/codex-rs/app-server/src/bespoke_event_handling.rs
++++ b/codex-rs/app-server/src/bespoke_event_handling.rs
+@@ -1152,7 +1152,9 @@ pub(crate) async fn apply_bespoke_event_handling(
+             }
+             outgoing.send_server_notification(notification).await;
+         }
+-        msg @ (EventMsg::PatchApplyUpdated(_) | EventMsg::TerminalInteraction(_)) => {
++        msg @ (EventMsg::PatchApplyUpdated(_)
++        | EventMsg::TerminalInteraction(_)
++        | EventMsg::BackgroundTerminalWait(_)) => {
+             let notification = item_event_to_server_notification(
+                 msg,
+                 &conversation_id.to_string(),
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+index 889630205fd7190dfbd5f00f999304921d0cc484..a11f3cc01ce12d30e65210f52e09807531ecd27e 100644
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1671,6 +1671,11 @@ impl MessageProcessor {
+                     .thread_background_terminals_terminate(params)
+                     .await
+             }
++            ClientRequest::ThreadBackgroundTerminalDetach { params, .. } => {
++                self.thread_processor
++                    .thread_background_terminal_detach(params)
++                    .await
++            }
+             ClientRequest::ThreadRevert { params, .. } => {
+                 self.thread_processor
+                     .thread_revert(
+diff --git a/codex-rs/app-server/src/notification_media.rs b/codex-rs/app-server/src/notification_media.rs
+index 6c666e9392204cbacff9efe1d4aa42a0b6b7def3..554dbd54a46ff7e8c80f9ff0e60bce54fe84a8c9 100644
+--- a/codex-rs/app-server/src/notification_media.rs
++++ b/codex-rs/app-server/src/notification_media.rs
+@@ -96,6 +96,7 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
+         | ServerNotification::ProcessExited(_)
+         | ServerNotification::CommandExecutionOutputDelta(_)
+         | ServerNotification::TerminalInteraction(_)
++        | ServerNotification::ThreadBackgroundTerminalWait(_)
+         | ServerNotification::FileChangeOutputDelta(_)
+         | ServerNotification::FileChangePatchUpdated(_)
+         | ServerNotification::ServerRequestResolved(_)
+diff --git a/codex-rs/app-server/src/request_processors.rs b/codex-rs/app-server/src/request_processors.rs
+index 92543ed074175f6ad4a8d76c69c0a7c5b3fdba26..dfaf87c084ec0d6407bb5e97ced5375e6e9e8b09 100644
+--- a/codex-rs/app-server/src/request_processors.rs
++++ b/codex-rs/app-server/src/request_processors.rs
+@@ -194,6 +194,8 @@ use codex_app_server_protocol::ThreadArchiveParams;
+ use codex_app_server_protocol::ThreadArchiveResponse;
+ use codex_app_server_protocol::ThreadArchivedNotification;
+ use codex_app_server_protocol::ThreadBackgroundTerminal;
++use codex_app_server_protocol::ThreadBackgroundTerminalDetachParams;
++use codex_app_server_protocol::ThreadBackgroundTerminalDetachResponse;
+ use codex_app_server_protocol::ThreadBackgroundTerminalsCleanParams;
+ use codex_app_server_protocol::ThreadBackgroundTerminalsCleanResponse;
+ use codex_app_server_protocol::ThreadBackgroundTerminalsListParams;
+diff --git a/codex-rs/app-server/src/request_processors/thread_processor.rs b/codex-rs/app-server/src/request_processors/thread_processor.rs
+index 93393e91a3322bb70514b5e4d1b676b0001ebefa..3be8d03585de9dffc08d01e19f0c911b8013e2ad 100644
+--- a/codex-rs/app-server/src/request_processors/thread_processor.rs
++++ b/codex-rs/app-server/src/request_processors/thread_processor.rs
+@@ -984,6 +984,15 @@ impl ThreadRequestProcessor {
+             .map(|response| Some(response.into()))
+     }
+
++    pub(crate) async fn thread_background_terminal_detach(
++        &self,
++        params: ThreadBackgroundTerminalDetachParams,
++    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
++        self.thread_background_terminal_detach_inner(params)
++            .await
++            .map(|response| Some(response.into()))
++    }
++
+     async fn send_deprecation_notice(&self, connection_id: ConnectionId, summary: &str) {
+         self.outgoing
+             .send_server_notification_to_connections(
+@@ -2771,6 +2780,23 @@ impl ThreadRequestProcessor {
+         Ok(ThreadBackgroundTerminalsTerminateResponse { terminated })
+     }
+
++    async fn thread_background_terminal_detach_inner(
++        &self,
++        params: ThreadBackgroundTerminalDetachParams,
++    ) -> Result<ThreadBackgroundTerminalDetachResponse, JSONRPCErrorError> {
++        let ThreadBackgroundTerminalDetachParams {
++            thread_id,
++            process_id,
++        } = params;
++        let process_id = process_id.parse::<i32>().map_err(|err| {
++            invalid_request(format!("invalid background terminal process id: {err}"))
++        })?;
++
++        let (_, thread) = self.load_thread(&thread_id).await?;
++        let detached = thread.detach_background_terminal(process_id).await;
++        Ok(ThreadBackgroundTerminalDetachResponse { detached })
++    }
++
+     async fn thread_shell_command_inner(
+         &self,
+         request_id: &ConnectionRequestId,
+diff --git a/codex-rs/core/src/codex_thread.rs b/codex-rs/core/src/codex_thread.rs
+index dc317d5c64f7ec9af433baa3f3954d639d5940c6..05a7adc9157534ed553970c167bcbb725907be73 100644
+--- a/codex-rs/core/src/codex_thread.rs
++++ b/codex-rs/core/src/codex_thread.rs
+@@ -1216,6 +1216,10 @@ impl CodexThread {
+         self.session.terminate_background_terminal(process_id).await
+     }
+
++    pub async fn detach_background_terminal(&self, process_id: i32) -> bool {
++        self.session.detach_background_terminal(process_id).await
++    }
++
+     pub(crate) fn subscribe_status(&self) -> watch::Receiver<AgentStatus> {
+         self.io.agent_status.clone()
+     }
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+index 9502dd26e33f9fcc8cf52ed6bfeadf51def96960..5eb9394756619b01e50d9523c4facdfd173a5c43 100644
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -2878,6 +2878,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
+         | EventMsg::ExecCommandBegin(_)
+         | EventMsg::ExecCommandOutputDelta(_)
+         | EventMsg::TerminalInteraction(_)
++        | EventMsg::BackgroundTerminalWait(_)
+         | EventMsg::ExecCommandEnd(_)
+         | EventMsg::PatchApplyBegin(_)
+         | EventMsg::PatchApplyUpdated(_)
+diff --git a/codex-rs/core/src/tasks/mod.rs b/codex-rs/core/src/tasks/mod.rs
+index ba17f253652bf0ceaddde6274aa8677312c6607f..6574a74028b610c3f029abc8cc444d52a13e6b54 100644
+--- a/codex-rs/core/src/tasks/mod.rs
++++ b/codex-rs/core/src/tasks/mod.rs
+@@ -1207,6 +1207,13 @@ impl Session {
+         self.services.unified_exec_manager.list_processes().await
+     }
+
++    pub(crate) async fn detach_background_terminal(&self, process_id: i32) -> bool {
++        self.services
++            .unified_exec_manager
++            .detach_process(process_id)
++            .await
++    }
++
+     pub(crate) async fn terminate_background_terminal(&self, process_id: i32) -> bool {
+         self.services
+             .unified_exec_manager
+diff --git a/codex-rs/core/src/unified_exec/async_watcher.rs b/codex-rs/core/src/unified_exec/async_watcher.rs
+index de85534b492414828a782db7791621d6690a0f79..72604f5aabc3abf0d34ed4dd7dc64f733ff59d95 100644
+--- a/codex-rs/core/src/unified_exec/async_watcher.rs
++++ b/codex-rs/core/src/unified_exec/async_watcher.rs
+@@ -164,6 +164,29 @@ pub(crate) fn exit_watcher(
+         }
+         let _interaction_guard = interaction_lock.lock_owned().await;
+
++        let completion = if *process.detach.borrow() && !session_ref.turn_starts_closed() {
++            let status = if process.failure_message().is_some() {
++                "failed".to_string()
++            } else {
++                format!("exited with code {}", process.exit_code().unwrap_or(-1))
++            };
++            let recipient = turn_ref
++                .session_source
++                .get_agent_path()
++                .unwrap_or_else(codex_protocol::AgentPath::root);
++            let message = codex_protocol::protocol::InterAgentCommunication::new(
++                recipient.clone(),
++                recipient,
++                Vec::new(),
++                format!(
++                    "Background terminal {process_id} {status}. Read remaining output with write_stdin using empty input if needed."
++                ),
++                true,
++            );
++            Some((Arc::clone(&session_ref), message))
++        } else {
++            None
++        };
+         let duration = Instant::now().saturating_duration_since(started_at);
+         let plugin_metrics_sidecar = plugin_metrics_sidecar
+             .as_ref()
+@@ -216,6 +239,14 @@ pub(crate) fn exit_watcher(
+             )
+             .await;
+         }
++        drop(_interaction_guard);
++        if let Some((session, message)) = completion {
++            session
++                .input_queue
++                .enqueue_mailbox_communication(message.into(), Default::default())
++                .await;
++            session.maybe_start_turn_for_pending_work().await;
++        }
+     }
+ }
+
+diff --git a/codex-rs/core/src/unified_exec/async_watcher_tests.rs b/codex-rs/core/src/unified_exec/async_watcher_tests.rs
+index aa85631c7a99a3762b1d847c6ff1d2ed6c94df44..6f18eb0cab9706991ad33f0133ae0a3c4a3db2c5 100644
+--- a/codex-rs/core/src/unified_exec/async_watcher_tests.rs
++++ b/codex-rs/core/src/unified_exec/async_watcher_tests.rs
+@@ -92,6 +92,7 @@ async fn completed_output_preserves_bytes_before_subscription(
+         process.output_handles(),
+         /*pause_state*/ None,
+         Instant::now(),
++        /*foreground*/ None,
+     )
+     .await;
+     assert_eq!(model_output.to_bytes(), b"early\n");
+diff --git a/codex-rs/core/src/unified_exec/mod_tests.rs b/codex-rs/core/src/unified_exec/mod_tests.rs
+index b06165c103d6d2d5e7b0c96ceaa104e1f1f564b8..9cbb31229e3dfefd0e3d7c2978b56376a3cb4c3a 100644
+--- a/codex-rs/core/src/unified_exec/mod_tests.rs
++++ b/codex-rs/core/src/unified_exec/mod_tests.rs
+@@ -170,6 +170,7 @@ async fn exec_command_with_tty(
+         process.output_handles(),
+         Some(session.subscribe_elicitation_pause_state()),
+         deadline,
++        process_started_alive.then_some((&context, process_id, process.as_ref())),
+     )
+     .await;
+     let wall_time = Instant::now().saturating_duration_since(started_at);
+@@ -908,6 +909,7 @@ async fn unified_exec_uses_remote_exec_server_when_configured() -> anyhow::Resul
+         process.output_handles(),
+         /*pause_state*/ None,
+         Instant::now() + Duration::from_millis(2_500),
++        /*foreground*/ None,
+     )
+     .await
+     .to_bytes_with_omission_marker();
+diff --git a/codex-rs/core/src/unified_exec/process.rs b/codex-rs/core/src/unified_exec/process.rs
+index d974ab33ba54a10b609fb86c2e9bdf9fa5b5c30f..ab0f711005a2dbc4afa7255342a8ee698e88d8c9 100644
+--- a/codex-rs/core/src/unified_exec/process.rs
++++ b/codex-rs/core/src/unified_exec/process.rs
+@@ -105,6 +105,9 @@ pub(crate) struct UnifiedExecProcess {
+     output_task: Option<JoinHandle<()>>,
+     sandbox_type: Option<SandboxType>,
+     timed_out: AtomicBool,
++    // Receivers exist only while the agent is waiting. The value also records
++    // whether the user requested a completion notification for this process.
++    pub(super) detach: watch::Sender<bool>,
+     /// Explicit termination overrides retention of remote output after exit.
+     pub(super) termination_requested: AtomicBool,
+     // The shell may still need to replay this file after process startup returns.
+@@ -151,6 +154,7 @@ impl UnifiedExecProcess {
+             output_task: None,
+             sandbox_type,
+             timed_out: AtomicBool::new(false),
++            detach: watch::channel(false).0,
+             termination_requested: AtomicBool::new(false),
+             _shell_snapshot: None,
+         }
+diff --git a/codex-rs/core/src/unified_exec/process_manager.rs b/codex-rs/core/src/unified_exec/process_manager.rs
+index 02be8ecdd441c7ba4d12199831ea0cbc396e2785..cd6809c5ced0694852a62cb103ad5dffbcbe3f03 100644
+--- a/codex-rs/core/src/unified_exec/process_manager.rs
++++ b/codex-rs/core/src/unified_exec/process_manager.rs
+@@ -453,7 +453,7 @@ impl UnifiedExecProcessManager {
+                     .map(|m| std::cmp::max(m, 999) + 1)
+                     .unwrap_or(1000)
+             } else {
+-                // production mode → random
++                // production mode в†’ random
+                 rand::rng().random_range(1_000..100_000)
+             };
+
+@@ -767,6 +767,11 @@ impl UnifiedExecProcessManager {
+             process.output_handles(),
+             (!attribution_interrupted).then(|| elicitations.tool_results.subscribe()),
+             deadline,
++            (resumable && process_stored).then_some((
++                context,
++                request.process_id,
++                process.as_ref(),
++            )),
+         );
+         let collected_output = if let Some(completion) = completion.as_mut() {
+             // Keep the collector and terminal registered while result delivery is
+@@ -969,6 +974,10 @@ impl UnifiedExecProcessManager {
+             (None, exit_code)
+         };
+
++        let mut collected = collected;
++        if response_process_id.is_some() && *process.detach.borrow() {
++            collected.text.insert_str(0, "Sent to background by the user. Completion will be reported automatically. Continue other work without polling.\n");
++        }
+         let response = ExecCommandToolOutput {
+             event_call_id: context.call_id.clone(),
+             chunk_id,
+@@ -1174,8 +1183,13 @@ impl UnifiedExecProcessManager {
+         };
+         let start = Instant::now();
+         let deadline = start + Duration::from_millis(yield_time_ms);
+-        let collected_output =
+-            Self::collect_output_until_deadline(&output, pause_state, deadline).await;
++        let collected_output = Self::collect_output_until_deadline(
++            &output,
++            pause_state,
++            deadline,
++            (!process.has_exited()).then_some((context, process_id, process.as_ref())),
++        )
++        .await;
+         let wall_time = Instant::now().saturating_duration_since(start);
+
+         let original_token_count = usize::try_from(approx_tokens_from_byte_count(
+@@ -1230,6 +1244,10 @@ impl UnifiedExecProcessManager {
+             }
+         };
+
++        let mut collected = collected;
++        if process_id.is_some() && *process.detach.borrow() {
++            collected.text.insert_str(0, "Sent to background by the user. Completion will be reported automatically. Continue other work without polling.\n");
++        }
+         let response = ExecCommandToolOutput {
+             event_call_id,
+             chunk_id,
+@@ -1712,10 +1730,30 @@ impl UnifiedExecProcessManager {
+         output: &OutputHandles<MAX_BYTES>,
+         mut pause_state: Option<watch::Receiver<bool>>,
+         mut deadline: Instant,
++        foreground: Option<(&UnifiedExecContext, i32, &UnifiedExecProcess)>,
+     ) -> HeadTailBuffer<MAX_BYTES> {
++        let wait_event = |id: i32, waiting| {
++            EventMsg::BackgroundTerminalWait(
++                codex_protocol::protocol::BackgroundTerminalWaitEvent {
++                    process_id: id.to_string(),
++                    waiting,
++                },
++            )
++        };
++        let detach = if let Some((context, id, process)) = foreground {
++            let receiver = process.detach.subscribe();
++            context
++                .session
++                .send_event(&context.step_context.turn, wait_event(id, true))
++                .await;
++            Some(receiver)
++        } else {
++            None
++        };
+         const POST_EXIT_CLOSE_WAIT_CAP: Duration = Duration::from_millis(50);
+
+         enum StopReason {
++            Detached,
+             OutputClosed,
+             Deadline,
+             PostExitDeadline,
+@@ -1741,6 +1779,12 @@ impl UnifiedExecProcessManager {
+             // Subscribe before draining. If closure races the drain, wake and
+             // drain again so the last chunk cannot land between an empty read and exit.
+             let notified = output_notify.notified();
++            if detach
++                .as_ref()
++                .is_some_and(|rx| rx.has_changed().unwrap_or(false))
++            {
++                break StopReason::Detached;
++            }
+             let closed = output_closed.is_cancelled();
+             let drained_output = std::mem::take(&mut output_buffer.lock().await.pending);
+             if drained_output.total_bytes() == 0 {
+@@ -1786,10 +1830,18 @@ impl UnifiedExecProcessManager {
+             }
+         };
+
++        drop(detach);
++        if let Some((context, id, _)) = foreground {
++            context
++                .session
++                .send_event(&context.step_context.turn, wait_event(id, false))
++                .await;
++        }
+         let span = tracing::Span::current();
+         span.record(
+             "stop_reason",
+             match stop_reason {
++                StopReason::Detached => "detached",
+                 StopReason::OutputClosed => "output_closed",
+                 StopReason::Deadline => "deadline",
+                 StopReason::PostExitDeadline => "post_exit_deadline",
+@@ -1970,6 +2022,18 @@ impl UnifiedExecProcessManager {
+             .collect()
+     }
+
++    pub(crate) async fn detach_process(&self, process_id: i32) -> bool {
++        let store = self.process_store.lock().await;
++        let Some(entry) = store.processes.get(&process_id) else {
++            return false;
++        };
++        if entry.process.has_exited() || entry.process.detach.send(true).is_err() {
++            return false;
++        }
++        entry.process.output_handles().output_notify.notify_one();
++        true
++    }
++
+     pub(crate) async fn terminate_process(&self, process_id: i32) -> bool {
+         let (process, already_exited) = {
+             let store = self.process_store.lock().await;
+diff --git a/codex-rs/core/src/unified_exec/process_manager_tests.rs b/codex-rs/core/src/unified_exec/process_manager_tests.rs
+index 2f2bc5fde3680fd54d79a63279629ecc8ec5dc8e..8327ae86883516bea7168d0998ea6ba03d048863 100644
+--- a/codex-rs/core/src/unified_exec/process_manager_tests.rs
++++ b/codex-rs/core/src/unified_exec/process_manager_tests.rs
+@@ -393,6 +393,7 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
+         &output,
+         /*pause_state*/ None,
+         Instant::now() + Duration::from_secs(5),
++        /*foreground*/ None,
+     );
+     tokio::pin!(collect);
+
+@@ -449,6 +450,7 @@ async fn output_collection_preserves_omissions_from_drained_buffer() {
+         &output,
+         /*pause_state*/ None,
+         Instant::now() + Duration::from_secs(1),
++        /*foreground*/ None,
+     )
+     .await;
+
+diff --git a/codex-rs/protocol/src/protocol.rs b/codex-rs/protocol/src/protocol.rs
+index 432343c7af23a2f25976161d9603ae8f7678542f..e6aabd49375cd0e87e2b0b65091c66ba363b35d0 100644
+--- a/codex-rs/protocol/src/protocol.rs
++++ b/codex-rs/protocol/src/protocol.rs
+@@ -1664,6 +1664,8 @@ pub enum EventMsg {
+     /// Terminal interaction for an in-progress command (stdin sent and stdout observed).
+     TerminalInteraction(TerminalInteractionEvent),
+
++    BackgroundTerminalWait(BackgroundTerminalWaitEvent),
++
+     ExecCommandEnd(ExecCommandEndEvent),
+
+     /// Notification that the agent attached a local image via the view_image tool.
+@@ -4200,6 +4202,12 @@ pub struct TerminalInteractionEvent {
+     pub stdin: String,
+ }
+
++#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
++pub struct BackgroundTerminalWaitEvent {
++    pub process_id: String,
++    pub waiting: bool,
++}
++
+ #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
+ pub struct DeprecationNoticeEvent {
+     /// Concise summary of what is deprecated.
+diff --git a/codex-rs/rollout-trace/src/protocol_event.rs b/codex-rs/rollout-trace/src/protocol_event.rs
+index 9df39993c36d074d68a4e4242132ef646d0a54e6..3055a0ed5bc995c2c9802d0e10bb3a82ec993325 100644
+--- a/codex-rs/rollout-trace/src/protocol_event.rs
++++ b/codex-rs/rollout-trace/src/protocol_event.rs
+@@ -401,6 +401,7 @@ pub(crate) fn tool_runtime_trace_event(event: &EventMsg) -> Option<ToolRuntimeTr
+         | EventMsg::ExecCommandBegin(_)
+         | EventMsg::ExecCommandOutputDelta(_)
+         | EventMsg::TerminalInteraction(_)
++        | EventMsg::BackgroundTerminalWait(_)
+         | EventMsg::ExecCommandEnd(_)
+         | EventMsg::ExecApprovalRequest(_)
+         | EventMsg::RequestPermissions(_)
+@@ -484,6 +485,7 @@ pub(crate) fn wrapped_protocol_event_type(event: &EventMsg) -> Option<&'static s
+         | EventMsg::ExecCommandBegin(_)
+         | EventMsg::ExecCommandOutputDelta(_)
+         | EventMsg::TerminalInteraction(_)
++        | EventMsg::BackgroundTerminalWait(_)
+         | EventMsg::ExecCommandEnd(_)
+         | EventMsg::ExecApprovalRequest(_)
+         | EventMsg::RequestPermissions(_)
+diff --git a/codex-rs/rollout/src/policy.rs b/codex-rs/rollout/src/policy.rs
+index 0a8f45b32292156172554b24b0a6734536b8b0ab..83bc5843cc4a24d8ba425bdc8ca9845ae0a3a2de 100644
+--- a/codex-rs/rollout/src/policy.rs
++++ b/codex-rs/rollout/src/policy.rs
+@@ -208,6 +208,7 @@ fn persisted_event_msg(
+         | EventMsg::McpToolCallBegin(_)
+         | EventMsg::ExecCommandBegin(_)
+         | EventMsg::TerminalInteraction(_)
++        | EventMsg::BackgroundTerminalWait(_)
+         | EventMsg::ExecCommandOutputDelta(_)
+         | EventMsg::ExecApprovalRequest(_)
+         | EventMsg::RequestPermissions(_)
+@@ -348,3 +349,22 @@ fn has_ambiguous_account(call: &McpToolCallItem) -> bool {
+ #[cfg(test)]
+ #[path = "policy_tests.rs"]
+ mod tests;
++
++#[cfg(test)]
++mod background_terminal_wait_tests {
++    use super::*;
++    use codex_protocol::protocol::BackgroundTerminalWaitEvent;
++
++    #[test]
++    fn wait_events_are_not_persisted() {
++        for waiting in [true, false] {
++            let event = EventMsg::BackgroundTerminalWait(BackgroundTerminalWaitEvent {
++                process_id: "42".to_string(),
++                waiting,
++            });
++            for history_mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
++                assert!(persisted_event_msg(&event, history_mode).is_none());
++            }
++        }
++    }
++}
+diff --git a/codex-rs/tui/src/app/app_server_event_targets.rs b/codex-rs/tui/src/app/app_server_event_targets.rs
+index 0316f1a967768ee68bfdef40dfc6f530efcaa482..68eace1ef9a1398793a246997bbd72b3d2c53daa 100644
+--- a/codex-rs/tui/src/app/app_server_event_targets.rs
++++ b/codex-rs/tui/src/app/app_server_event_targets.rs
+@@ -113,6 +113,9 @@ pub(super) fn server_notification_thread_target(
+         ServerNotification::TerminalInteraction(notification) => {
+             Some(notification.thread_id.as_str())
+         }
++        ServerNotification::ThreadBackgroundTerminalWait(notification) => {
++            Some(notification.thread_id.as_str())
++        }
+         ServerNotification::FileChangeOutputDelta(notification) => {
+             Some(notification.thread_id.as_str())
+         }
+diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+index 103af4d73638e4075dd5d2f1a2d7fd814c64d637..ad3b183f3eda5da7e3817cb315c5e0baae4e271b 100644
+--- a/codex-rs/tui/src/app/event_dispatch.rs
++++ b/codex-rs/tui/src/app/event_dispatch.rs
+@@ -2195,6 +2195,22 @@ impl App {
+                     });
+                 }
+             }
++            AppEvent::BackgroundTerminalDetach { thread_id, process_id } => {
++                if self.chat_widget.thread_id() == Some(thread_id)
++                    && let Some(request_id) = self.chat_widget.begin_background_terminal_detach(&process_id)
++                {
++                    let mut server = app_server.request_view();
++                    let tx = self.chat_widget.event_sender().clone();
++                    tokio::spawn(async move {
++                        let result = server.detach_background_terminal(thread_id, process_id)
++                            .await.map_err(|error| error.to_string());
++                        tx.send(AppEvent::BackgroundTerminalDetached { request_id, result });
++                    });
++                }
++            }
++            AppEvent::BackgroundTerminalDetached { request_id, result } => {
++                self.chat_widget.finish_background_terminal_detach(request_id, result);
++            }
+             AppEvent::BackgroundTerminalsLoaded { request_id, terminals } => {
+                 self.chat_widget.restore_background_terminals(request_id, terminals);
+             }
+diff --git a/codex-rs/tui/src/app/view_routing.rs b/codex-rs/tui/src/app/view_routing.rs
+index a14ffdd535096850cf7297f685de2a97e5252b71..27d39c50826133c45ddad3bf8e1abb1e6f2093df 100644
+--- a/codex-rs/tui/src/app/view_routing.rs
++++ b/codex-rs/tui/src/app/view_routing.rs
+@@ -294,6 +294,11 @@ impl ThreadView {
+                 self.chat_widget
+                     .restore_background_terminals(request_id, terminals);
+             }
++            AppEvent::BackgroundTerminalDetach { .. } => {}
++            AppEvent::BackgroundTerminalDetached { request_id, result } => {
++                self.chat_widget
++                    .finish_background_terminal_detach(request_id, result);
++            }
+             AppEvent::ThreadUsageLoaded {
+                 thread_id,
+                 request_id,
+diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
+index d90e0f368f4885d92e907846448883a9760a60df..b7997c7740046204ebc1737b1aa2d9e1c42b4644 100644
+--- a/codex-rs/tui/src/app_event.rs
++++ b/codex-rs/tui/src/app_event.rs
+@@ -1022,6 +1022,14 @@ pub(crate) enum AppEvent {
+
+     /// Restore the displayed thread's live terminals after replaying its history.
+     RestoreBackgroundTerminals(ThreadId),
++    BackgroundTerminalDetach {
++        thread_id: ThreadId,
++        process_id: String,
++    },
++    BackgroundTerminalDetached {
++        request_id: Uuid,
++        result: Result<bool, String>,
++    },
+     BackgroundTerminalsLoaded {
+         request_id: Uuid,
+         terminals: Vec<codex_app_server_protocol::ThreadBackgroundTerminal>,
+diff --git a/codex-rs/tui/src/app_server_session.rs b/codex-rs/tui/src/app_server_session.rs
+index 7cce30813c7f17acb4d6905cdbb54ba147b28363..17d47aaedc09501d6a1d64c4ac350d32234729c5 100644
+--- a/codex-rs/tui/src/app_server_session.rs
++++ b/codex-rs/tui/src/app_server_session.rs
+@@ -2528,6 +2528,25 @@ impl AppServerSession {
+         }
+     }
+
++    pub(crate) async fn detach_background_terminal(
++        &mut self,
++        thread_id: ThreadId,
++        process_id: String,
++    ) -> Result<bool> {
++        let request_id = self.next_request_id();
++        let response: codex_app_server_protocol::ThreadBackgroundTerminalDetachResponse = self
++            .request_handle
++            .request_typed(ClientRequest::ThreadBackgroundTerminalDetach {
++                request_id,
++                params: codex_app_server_protocol::ThreadBackgroundTerminalDetachParams {
++                    thread_id: thread_id.to_string(),
++                    process_id,
++                },
++            })
++            .await?;
++        Ok(response.detached)
++    }
++
+     pub(crate) async fn thread_background_terminals_clean(
+         &mut self,
+         thread_id: ThreadId,
+diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
+index 5928ce47033e2ebb03af8f7cc7598b0fd997dd1f..74089a2e3e51f60d4fd1bbc05092686e58ad436f 100644
+--- a/codex-rs/tui/src/chatwidget.rs
++++ b/codex-rs/tui/src/chatwidget.rs
+@@ -672,6 +672,8 @@ pub(crate) struct ChatWidget {
+     skills_initial_state: Option<HashMap<PathUri, bool>>,
+     last_unified_wait: Option<UnifiedExecWaitState>,
+     unified_exec_wait_streak: Option<UnifiedExecWaitStreak>,
++    foreground_terminal_wait: Option<(String, uuid::Uuid)>,
++    pending_terminal_detach: Option<uuid::Uuid>,
+     turn_lifecycle: TurnLifecycleState,
+     safety_recourse: Option<safety_recourse::PendingRecourse>,
+     realtime_conversation: RealtimeConversationUiState,
+@@ -2154,6 +2156,7 @@ impl ChatWidget {
+                 .is_none()
+             && self.realtime_conversation.pending_history_cells.is_empty()
+             && rate_limit_reset_hint.is_none()
++            && !self.can_detach_background_terminal()
+         {
+             return None;
+         }
+@@ -2162,17 +2165,18 @@ impl ChatWidget {
+             rate_limit_reset_hint.map(|cell| cell as &dyn HistoryCell),
+         ];
+         Some(ActiveCellTranscriptKey {
+-            cacheable: live_sources
+-                .into_iter()
+-                .flatten()
+-                .chain(
+-                    self.realtime_conversation
+-                        .pending_history_cells
+-                        .iter()
+-                        .chain(self.realtime_conversation.live_transcript_cells())
+-                        .map(AsRef::as_ref),
+-                )
+-                .all(HistoryCell::has_stable_transcript_height),
++            cacheable: self.foreground_terminal_wait.is_none()
++                && live_sources
++                    .into_iter()
++                    .flatten()
++                    .chain(
++                        self.realtime_conversation
++                            .pending_history_cells
++                            .iter()
++                            .chain(self.realtime_conversation.live_transcript_cells())
++                            .map(AsRef::as_ref),
++                    )
++                    .all(HistoryCell::has_stable_transcript_height),
+             revision: self.transcript.active_cell_revision,
+             is_stream_continuation: cell
+                 .map(|cell| cell.is_stream_continuation())
+diff --git a/codex-rs/tui/src/chatwidget/command_lifecycle.rs b/codex-rs/tui/src/chatwidget/command_lifecycle.rs
+index 06e73a0431e03b13457f587e2117d5f5eb0bfd88..58643ad7c73dbf5a410bda35e4b82d87843f0393 100644
+--- a/codex-rs/tui/src/chatwidget/command_lifecycle.rs
++++ b/codex-rs/tui/src/chatwidget/command_lifecycle.rs
+@@ -8,6 +8,74 @@ use crate::exec_cell::CommandOutput;
+ use crate::exec_cell::plain_output_text;
+
+ impl ChatWidget {
++    pub(super) fn on_background_terminal_wait(&mut self, process_id: String, waiting: bool) {
++        if waiting {
++            self.foreground_terminal_wait = Some((process_id, uuid::Uuid::new_v4()));
++            self.pending_terminal_detach = None;
++        } else if self
++            .foreground_terminal_wait
++            .as_ref()
++            .is_some_and(|(id, _)| *id == process_id)
++        {
++            self.foreground_terminal_wait = None;
++        }
++        self.bump_active_cell_revision();
++        self.request_redraw();
++    }
++
++    pub(super) fn can_detach_background_terminal(&self) -> bool {
++        self.foreground_terminal_wait.is_some()
++            && self.bottom_pane.is_task_running()
++            && self.no_modal_or_popup_active()
++            && !self.is_read_only_view()
++            && !self.shortcut_overlay_visible()
++            && !self.quick_dial_menu
++            && self.safety_recourse.is_none()
++            && matches!(self.external_editor_state, ExternalEditorState::Closed)
++    }
++
++    pub(crate) fn begin_background_terminal_detach(
++        &mut self,
++        process_id: &str,
++    ) -> Option<uuid::Uuid> {
++        let (id, request_id) = self.foreground_terminal_wait.as_ref()?;
++        if id != process_id || self.pending_terminal_detach.is_some() {
++            return None;
++        }
++        self.pending_terminal_detach = Some(*request_id);
++        Some(*request_id)
++    }
++
++    pub(crate) fn finish_background_terminal_detach(
++        &mut self,
++        request_id: uuid::Uuid,
++        result: Result<bool, String>,
++    ) {
++        if self.pending_terminal_detach != Some(request_id) {
++            return;
++        }
++        self.pending_terminal_detach = None;
++        if self
++            .foreground_terminal_wait
++            .as_ref()
++            .is_some_and(|(_, id)| *id == request_id)
++        {
++            self.foreground_terminal_wait = None;
++        }
++        let message = match result {
++            Ok(true) => {
++                self.restore_reasoning_status_header();
++                "Command running in background".to_string()
++            }
++            Ok(false) => "Command is no longer waiting in foreground".to_string(),
++            Err(error) => format!("Could not run command in background: {error}"),
++        };
++        self.bottom_pane
++            .show_footer_flash(message.dim().into(), Duration::from_secs(3));
++        self.bump_active_cell_revision();
++        self.request_redraw();
++    }
++
+     pub(super) fn flush_unified_exec_wait_streak(&mut self) {
+         let Some(wait) = self.unified_exec_wait_streak.take() else {
+             return;
+@@ -205,6 +273,8 @@ impl ChatWidget {
+     }
+
+     pub(super) fn clear_background_terminals(&mut self) {
++        self.foreground_terminal_wait = None;
++        self.pending_terminal_detach = None;
+         self.pending_terminal_restore = None;
+         self.unified_exec_processes.clear();
+         self.sync_unified_exec_footer();
+@@ -255,6 +325,13 @@ impl ChatWidget {
+             exited.insert(call_id.to_owned());
+         }
+         let key = process_id.unwrap_or(call_id);
++        if self
++            .foreground_terminal_wait
++            .as_ref()
++            .is_some_and(|(id, _)| id == key)
++        {
++            self.foreground_terminal_wait = None;
++        }
+         let before = self.unified_exec_processes.len();
+         self.unified_exec_processes
+             .retain(|process| process.key != key);
+diff --git a/codex-rs/tui/src/chatwidget/constructor.rs b/codex-rs/tui/src/chatwidget/constructor.rs
+index 3d7d9ecc9c90ff9ae5bf8bc2ca2d6e14b808557a..b203cf7bbec41200cd4ef29591fe439ccd2c797c 100644
+--- a/codex-rs/tui/src/chatwidget/constructor.rs
++++ b/codex-rs/tui/src/chatwidget/constructor.rs
+@@ -272,6 +272,8 @@ impl ChatWidget {
+             suppressed_exec_calls: HashSet::new(),
+             last_unified_wait: None,
+             unified_exec_wait_streak: None,
++            foreground_terminal_wait: None,
++            pending_terminal_detach: None,
+             turn_lifecycle: TurnLifecycleState::new(prevent_idle_sleep),
+             safety_recourse: None,
+             realtime_conversation: RealtimeConversationUiState::default(),
+diff --git a/codex-rs/tui/src/chatwidget/interaction.rs b/codex-rs/tui/src/chatwidget/interaction.rs
+index 208831d8c1fcc6b4d9cbd9946401f47eba06b62f..5af94e719bccaf82a0c4dc23eecf2406da9fb8e4 100644
+--- a/codex-rs/tui/src/chatwidget/interaction.rs
++++ b/codex-rs/tui/src/chatwidget/interaction.rs
+@@ -260,6 +260,18 @@ impl ChatWidget {
+             return KeyEventAction::None;
+         }
+
++        if key_hint::ctrl(KeyCode::Char('b')).is_press(key_event)
++            && self.can_detach_background_terminal()
++            && let Some(thread_id) = self.thread_id()
++            && let Some((process_id, _)) = &self.foreground_terminal_wait
++        {
++            self.app_event_tx.send(AppEvent::BackgroundTerminalDetach {
++                thread_id,
++                process_id: process_id.clone(),
++            });
++            return KeyEventAction::None;
++        }
++
+         let keymap = self.bottom_pane.keymap();
+         if let Some((cycle, choose_environment)) = self.visible_new_backend_control() {
+             if cycle.is_some() && keymap.app.change_host.is_pressed(key_event) {
+diff --git a/codex-rs/tui/src/chatwidget/protocol.rs b/codex-rs/tui/src/chatwidget/protocol.rs
+index 6d31fb4cb826c99d9ea01f3a8b2a3165bfd79121..e0954d249d8ec57955a2863ef3cb5f57435c4f6c 100644
+--- a/codex-rs/tui/src/chatwidget/protocol.rs
++++ b/codex-rs/tui/src/chatwidget/protocol.rs
+@@ -257,6 +257,11 @@ impl ChatWidget {
+             ServerNotification::TerminalInteraction(notification) => {
+                 self.on_terminal_interaction(notification.process_id, notification.stdin)
+             }
++            ServerNotification::ThreadBackgroundTerminalWait(notification) => {
++                if replay_kind.is_none() {
++                    self.on_background_terminal_wait(notification.process_id, notification.waiting);
++                }
++            }
+             ServerNotification::CommandExecutionOutputDelta(notification) => {
+                 self.on_exec_command_output_delta(&notification.item_id, &notification.delta);
+             }
+diff --git a/codex-rs/tui/src/chatwidget/rendering.rs b/codex-rs/tui/src/chatwidget/rendering.rs
+index a342189595689f555c1dddd14ba92e2eb2a5edd2..adf1493595fa64cbb0faedb37795c8ffe4b06ef7 100644
+--- a/codex-rs/tui/src/chatwidget/rendering.rs
++++ b/codex-rs/tui/src/chatwidget/rendering.rs
+@@ -321,6 +321,14 @@ impl ChatWidget {
+         };
+         let mut flex = FlexRenderable::new();
+         flex.push(/*flex*/ 1, active_cell_renderable);
++        if self.can_detach_background_terminal() {
++            flex.push(
++                /*flex*/ 0,
++                RenderableItem::Owned(Box::new(Paragraph::new(
++                    "  (ctrl+b to run in background)".dim(),
++                ))),
++            );
++        }
+         for cell in self
+             .realtime_conversation
+             .pending_history_cells
+@@ -531,6 +539,11 @@ impl ChatWidget {
+             }
+             lines.extend(cell_lines);
+         }
++        if self.can_detach_background_terminal() {
++            lines.push(HyperlinkLine::from(Line::from(
++                "  (ctrl+b to run in background)".dim(),
++            )));
++        }
+         (!lines.is_empty()).then_some(lines)
+     }
+
+diff --git a/codex-rs/tui/src/chatwidget/tests/exec_flow.rs b/codex-rs/tui/src/chatwidget/tests/exec_flow.rs
+index 83471d07bef13a64b51a66f1ec721eb4b84e08c6..1498fea2853919c43201511bd6d8135ace07d607 100644
+--- a/codex-rs/tui/src/chatwidget/tests/exec_flow.rs
++++ b/codex-rs/tui/src/chatwidget/tests/exec_flow.rs
+@@ -2,6 +2,82 @@ use super::*;
+ use codex_app_server_protocol::ThreadItem;
+ use pretty_assertions::assert_eq;
+
++#[tokio::test]
++async fn ctrl_b_detaches_only_a_live_foreground_wait_and_ignores_late_results() {
++    let (mut chat, mut events, _ops) = make_chatwidget_manual(None).await;
++    let thread_id = ThreadId::new();
++    chat.thread_id = Some(thread_id);
++    chat.on_task_started();
++    begin_unified_exec_startup(&mut chat, "command", "42", "sleep 100");
++    chat.bottom_pane
++        .set_composer_text("ab".into(), Vec::new(), Vec::new());
++    chat.set_composer_cursor(2);
++    let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
++    chat.handle_key_event(ctrl_b);
++    chat.handle_paste("x".into());
++    assert_eq!(chat.bottom_pane.composer_text(), "axb");
++
++    chat.handle_server_notification(
++        ServerNotification::ThreadBackgroundTerminalWait(
++            codex_app_server_protocol::ThreadBackgroundTerminalWaitNotification {
++                thread_id: thread_id.to_string(),
++                process_id: "42".into(),
++                waiting: true,
++            },
++        ),
++        None,
++    );
++    let lines = chat.active_auxiliary_lines(80);
++    assert!(lines.iter().any(|line| {
++        line.line
++            .to_string()
++            .contains("(ctrl+b to run in background)")
++    }));
++    while events.try_recv().is_ok() {}
++    chat.handle_key_event(ctrl_b);
++    assert_matches!(events.try_recv(), Ok(AppEvent::BackgroundTerminalDetach { thread_id: id, process_id }) if id == thread_id && process_id == "42");
++    chat.handle_paste("y".into());
++    assert_eq!(chat.bottom_pane.composer_text(), "axyb");
++
++    chat.bottom_pane.show_selection_view(SelectionViewParams {
++        title: Some("Overlay".into()),
++        items: vec![SelectionItem {
++            name: "Close".into(),
++            ..Default::default()
++        }],
++        ..Default::default()
++    });
++    assert!(!chat.can_detach_background_terminal());
++    while events.try_recv().is_ok() {}
++    chat.handle_key_event(ctrl_b);
++    assert!(
++        !std::iter::from_fn(|| events.try_recv().ok())
++            .any(|event| matches!(event, AppEvent::BackgroundTerminalDetach { .. }))
++    );
++    chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
++    assert!(chat.can_detach_background_terminal());
++
++    let request_id = chat.begin_background_terminal_detach("42").unwrap();
++    assert!(chat.begin_background_terminal_detach("42").is_none());
++    chat.finish_background_terminal_detach(request_id, Ok(true));
++    assert!(!chat.can_detach_background_terminal());
++    assert_eq!(chat.unified_exec_processes.len(), 1);
++    assert!(render_bottom_popup(&chat, 100).contains("Command running in background"));
++
++    // write_stdin can wait on the same live process again.
++    terminal_interaction(&mut chat, "poll", "42", "");
++    chat.on_background_terminal_wait("42".into(), true);
++    let old_request = chat.begin_background_terminal_detach("42").unwrap();
++    chat.on_background_terminal_wait("42".into(), false);
++    chat.on_background_terminal_wait("42".into(), true);
++    chat.finish_background_terminal_detach(old_request, Ok(true));
++    assert!(chat.can_detach_background_terminal());
++    let request_id = chat.begin_background_terminal_detach("42").unwrap();
++    chat.finish_background_terminal_detach(request_id, Err("unsupported method".into()));
++    assert!(!chat.can_detach_background_terminal());
++    assert!(render_bottom_popup(&chat, 100).contains("unsupported method"));
++}
++
+ #[tokio::test]
+ async fn external_writer_snapshot_freezes_active_command_and_mcp_rows() {
+     let mut rendered = Vec::new();
+diff --git a/codex-rs/tui/src/chatwidget/turn_runtime.rs b/codex-rs/tui/src/chatwidget/turn_runtime.rs
+index b9499d1403185610f086f847d8b1ffd5056feae1..01e38921ffab909cf3dd642d0446c4e8a81399cd 100644
+--- a/codex-rs/tui/src/chatwidget/turn_runtime.rs
++++ b/codex-rs/tui/src/chatwidget/turn_runtime.rs
+@@ -421,6 +421,8 @@ impl ChatWidget {
+         self.suppressed_exec_calls.clear();
+         self.last_unified_wait = None;
+         self.unified_exec_wait_streak = None;
++        self.foreground_terminal_wait = None;
++        self.pending_terminal_detach = None;
+     }
+
+     pub(super) fn on_server_overloaded_error(&mut self, message: String) {
