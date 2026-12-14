@@ -104,9 +104,7 @@ The `dictation` patch adds the default shortcuts below.
 - **Enter** sends the visible draft immediately. Capture keeps its current state, and late words appear in the next draft.
 - **F8** starts voice mode or stops either active mode. **F10** toggles speaker playback in voice mode and can be reassigned in `/keymap`.
 
-On Windows, F9 uses ChatGPT's streaming dictation with your ChatGPT login. It sends microphone audio to ChatGPT and revises each phrase in the draft during pauses. The client requests a 500 ms silence threshold. Set `CODEX_DICTATION_LANGUAGE=ru` to specify Russian or leave it unset for automatic detection. The desktop protocol is undocumented and may change. There is no API-key fallback. F8 voice conversations still use Realtime V3.
-
-Dictation retries once after a connection loss and keeps the draft and pause state. Open a new Codex window after installing an updated build.
+Dictation tries one replacement call after a connection loss and preserves the draft and pause state. Open a new Codex window after installing an updated build. Use `codex --no-daemon` for dictation when the shared app-server runs an unpatched build.
 
 <details>
 <summary><b>Standalone log inspector (legacy mode)</b></summary>
