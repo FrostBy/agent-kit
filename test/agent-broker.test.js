@@ -502,8 +502,61 @@ test('Codex exits archive on /exit, idle timeout and graceful process signals; f
   }
 });
 
+test('a fresh Codex launch reusing a name sends its prompt to a new thread', async t => {
+  const f = fixture(t, 'codex');
+  fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify({
+    agent: 'codex', threadId: 'old-thread', turnId: 'old-turn', status: 'done', archived: true,
+    model: 'old-model', launch: { model: 'old-model' }, turns: 2, lastCompletionEvent: 'old-event',
+  }));
+  f.processMock.argv.push('--model', 'new-model');
+  f.answers['thread/start'] = () => ({ result: { thread: { id: 'new-thread' }, model: 'new-model' } });
+  f.run(); await settle();
+  const threads = f.requests.filter(r => r.method.startsWith('thread/'));
+  assert.deepEqual(threads.map(r => r.method), ['thread/start']);
+  assert.equal(threads[0].params.model, 'new-model');
+  const turns = f.requests.filter(r => r.method === 'turn/start');
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].params.threadId, 'new-thread');
+  assert.equal(turns[0].params.input[0].text, 'local fixture');
+  assert.equal(f.state().lastCompletionEvent, undefined);
+  assert.equal(f.state().status, 'running');
+  assert.equal(f.state().turns, 2);
+});
+
+test('a fresh launch preserves pending messages for the previous worker on resume', async t => {
+  const f = fixture(t, 'codex');
+  const saved = { agent: 'codex', threadId: 'old-thread', status: 'done', turns: 2 };
+  fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify(saved));
+  const inbox = path.join(f.root, 'worker.inbox');
+  fs.mkdirSync(inbox, { recursive: true });
+  const message = path.join(inbox, '001');
+  fs.writeFileSync(message, 'old assignment');
+  assert.throws(f.run, /pending inbox messages.*--resume/);
+  assert.deepEqual(f.state(), saved);
+  assert.equal(fs.readFileSync(message, 'utf8'), 'old assignment');
+  assert.equal(f.children.length, 0);
+  f.processMock.argv.splice(-2, 2, '--resume');
+  vm.runInNewContext(source, { ...f.context }, { filename: 'broker.js' });
+  await settle();
+  const turns = f.requests.filter(r => r.method === 'turn/start');
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].params.threadId, 'old-thread');
+  assert.equal(turns[0].params.input[0].text, 'old assignment');
+});
+
+test('a fresh launch cannot take over a live worker name', t => {
+  const f = fixture(t, 'codex');
+  const saved = { agent: 'codex', threadId: 'busy', pid: 456, status: 'idle' };
+  fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify(saved));
+  f.processMock.kill = () => true;
+  assert.throws(f.run, /owned by a live process/);
+  assert.deepEqual(f.state(), saved);
+  assert.equal(f.children.length, 0);
+});
+
 test('saved archived threads unarchive before resume; reconnect detects an externally archived rollout', async t => {
   const f = fixture(t, 'codex');
+  f.processMock.argv.splice(-2, 2, '--resume');
   fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify({ agent: 'codex', threadId: 'saved-thread', status: 'done', archived: true, turns: 2 }));
   f.run(); await settle();
   assert(f.requests.findIndex(r => r.method === 'thread/unarchive') < f.requests.findIndex(r => r.method === 'thread/resume'));
@@ -527,6 +580,7 @@ test('failed/serverOverloaded turns keep the agent idle and accept inbox without
 test('turn/start on an externally archived thread unarchives, resumes once and retries the message', async t => {
   for (const message of ['thread not found: saved-thread', 'thread is archived']) {
     const f = fixture(t, 'codex');
+    f.processMock.argv.splice(-2, 2, '--resume');
     fs.writeFileSync(path.join(f.root, 'worker.state.json'), JSON.stringify({ agent: 'codex', threadId: 'saved-thread', status: 'idle', turns: 1 }));
     f.run(); await settle();
     assert.equal(f.state().status, 'idle');

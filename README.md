@@ -104,7 +104,7 @@ The `dictation` patch adds the default shortcuts below.
 - **Enter** sends the visible draft immediately. Capture keeps its current state, and late words appear in the next draft.
 - **F8** starts voice mode or stops either active mode. **F10** toggles speaker playback in voice mode and can be reassigned in `/keymap`.
 
-Dictation tries one replacement call after a connection loss and preserves the draft and pause state. Open a new Codex window after installing an updated build. Use `codex --no-daemon` for dictation when the shared app-server runs an unpatched build.
+F9 retries once on disconnect or when there is no new transcript for 6 seconds with at least 3 seconds of microphone activity. New text enables a future retry. The draft stays intact, but you may need to repeat the last phrase. Sustained background noise can also trigger recovery. Open a new Codex window after installing an updated build. Use `codex --no-daemon` for dictation when the shared app-server runs an unpatched build.
 
 <details>
 <summary><b>Standalone log inspector (legacy mode)</b></summary>

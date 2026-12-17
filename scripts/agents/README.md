@@ -32,6 +32,8 @@ Kimi terminal wake is unsupported. For a server-owned `kimi web` session, set `K
 
 ## Launch, resume and result delivery
 
+Launching with `--prompt` starts a fresh conversation, even when a previous worker used the same name and state directory. A live worker still owns its name. If the previous worker has unread messages, a fresh launch leaves its state and inbox intact. Use `--resume` to process those messages or choose another name for the new task. Use `send` to continue an existing task. Turn numbers continue in the shared `NAME.history.md` file.
+
 The broker writes the latest reply to `NAME.out.md` and appends it to `NAME.history.md` before emitting `turn.completed`. Each completion notification points to the numbered report in the history, so follow-ups can reuse the same worker. The broker can remain idle for 15 minutes after completing a turn. Questions and approvals carry a request ID and use `answer/approve/deny`. Surface errors to the orchestrator. A cursor ACK records delivery by the receiver.
 
 `node install.js --only broker` installs Claude's `asyncRewake` receiver in the selected Claude profile (with a backup). SessionStart, PostToolUse after Bash/PowerShell, and Stop arm one listener per scratchpad; completion, questions and errors wake Claude without waiting for broker exit. It also watches an initially empty scratchpad so process startup cannot race subscription. Use the scratchpad supplied by Claude for `--state`, or one directory below it. Existing readable and current hashed Claude temp directories are supported. Do not also wait for the background launcher to exit. For Codex, use the owner route below, or the attached waiter when the orchestrator uses an embedded server.

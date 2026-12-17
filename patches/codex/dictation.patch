@@ -1082,10 +1082,10 @@ index a9bb5c4705276a05d4545e567ac5dd4b3cd8c0ad..e7704ace335ce049b6cb81c8dd31eabd
              // Opening settings is not a request to leave the current reading anchor.
              // Inline commands still follow so their output (including usage errors) is visible.
 diff --git a/codex-rs/tui/src/chatwidget/realtime.rs b/codex-rs/tui/src/chatwidget/realtime.rs
-index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed27288bd79038 100644
+index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..64da0bdab145695ef0c84cefabbdc8abb8dc482a 100644
 --- a/codex-rs/tui/src/chatwidget/realtime.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime.rs
-@@ -136,12 +136,46 @@ enum StartupRetry {
+@@ -136,12 +136,47 @@ enum StartupRetry {
      Used,
  }
 
@@ -1124,6 +1124,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      recover_late_transcripts: bool,
 +    dictation: bool,
 +    dictation_retry_used: bool,
++    dictation_watch: recording_controls::DictationWatch,
 +    dictation_partial: String,
 +    dictation_retired_partial: Option<String>,
 +    dictation_new_segment: bool,
@@ -1132,7 +1133,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      attempt_id: u64,
      thread_id: Option<ThreadId>,
      pub(super) handle: Option<RealtimeWebrtcSessionHandle>,
-@@ -186,6 +220,10 @@ pub(super) struct RealtimeConversationUiState {
+@@ -186,6 +221,10 @@ pub(super) struct RealtimeConversationUiState {
  }
 
  impl RealtimeConversationUiState {
@@ -1143,7 +1144,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      pub(super) fn live_transcript_cells(&self) -> impl Iterator<Item = &Box<dyn HistoryCell>> {
          // Keep the user above the reply even when their last packets interleave.
          let cells = if self.transcript_role.as_deref() == Some("user") {
-@@ -271,6 +309,22 @@ impl ChatWidget {
+@@ -271,6 +310,22 @@ impl ChatWidget {
      }
 
      pub(crate) fn toggle_realtime_conversation(&mut self) {
@@ -1166,7 +1167,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping {
              self.realtime_conversation.startup_retry = StartupRetry::Used;
              self.add_info_message(
-@@ -318,6 +372,7 @@ impl ChatWidget {
+@@ -318,6 +373,7 @@ impl ChatWidget {
 
          self.session_telemetry
              .counter("codex.voice.session.start", /*inc*/ 1, &[]);
@@ -1174,7 +1175,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          self.start_realtime_conversation(thread_id);
      }
 
-@@ -453,6 +508,9 @@ impl ChatWidget {
+@@ -453,6 +509,9 @@ impl ChatWidget {
              self.on_realtime_error(message, cause);
              return;
          }
@@ -1184,7 +1185,56 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          self.realtime_conversation.handle = Some(offer.handle);
          self.update_realtime_footer();
          self.refresh_terminal_title();
-@@ -607,10 +665,23 @@ impl ChatWidget {
+@@ -512,6 +571,22 @@ impl ChatWidget {
+         self.maybe_activate_realtime_conversation();
+     }
+
++    fn retry_realtime_after_stop(&mut self, thread_id: ThreadId, message: &str) {
++        if let Some(handle) = self.realtime_conversation.handle.take() {
++            handle.close();
++        }
++        self.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
++        self.realtime_conversation.startup_retry = StartupRetry::WaitingForStop;
++        self.refresh_terminal_title();
++        if !self.submit_op(AppCommand::RealtimeConversationStop { thread_id }) {
++            self.record_realtime_failure(RealtimeFailureCause::LocalRequest);
++            self.reset_realtime_conversation();
++            self.add_realtime_error("Could not restart voice capture.".into());
++        } else {
++            self.add_info_message(message.into(), /*hint*/ None);
++        }
++    }
++
+     pub(crate) fn on_realtime_webrtc_connected(
+         &mut self,
+         attempt_id: u64,
+@@ -528,21 +603,10 @@ impl ChatWidget {
+                 && self.realtime_conversation.startup_retry == StartupRetry::Available
+                 && let Some(thread_id) = self.realtime_conversation.thread_id
+             {
+-                if let Some(handle) = self.realtime_conversation.handle.take() {
+-                    handle.close();
+-                }
+-                self.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
+-                self.realtime_conversation.startup_retry = StartupRetry::WaitingForStop;
+-                self.refresh_terminal_title();
+-                if !self.submit_op(AppCommand::RealtimeConversationStop { thread_id }) {
+-                    self.record_realtime_failure(RealtimeFailureCause::LocalRequest);
+-                    self.reset_realtime_conversation();
+-                } else {
+-                    self.add_info_message(
+-                        "Voice connection timed out. Retrying once after cleanup.".into(),
+-                        /*hint*/ None,
+-                    );
+-                }
++                self.retry_realtime_after_stop(
++                    thread_id,
++                    "Voice connection timed out. Retrying once after cleanup.",
++                );
+                 return;
+             }
+             let stored_error = self
+@@ -607,10 +671,23 @@ impl ChatWidget {
          self.update_realtime_footer();
          self.frame_requester
              .schedule_frame_in(MICROPHONE_METER_INTERVAL);
@@ -1212,7 +1262,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      }
 
      pub(crate) fn is_current_realtime_attempt(
-@@ -626,7 +697,18 @@ impl ChatWidget {
+@@ -626,7 +703,18 @@ impl ChatWidget {
              && self.realtime_conversation.latest_input_was_voice
      }
 
@@ -1231,7 +1281,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          self.invalidate_realtime_voice_input();
          if self.realtime_conversation.phase == RealtimeConversationPhase::Active {
              self.realtime_conversation.pending_typed_input = Some(text.to_string());
-@@ -1317,6 +1399,40 @@ impl ChatWidget {
+@@ -1317,6 +1405,41 @@ impl ChatWidget {
      }
 
      pub(super) fn on_realtime_transcript_delta(&mut self, role: String, delta: String) {
@@ -1244,6 +1294,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
 +            {
 +                let voice = &mut self.realtime_conversation;
 +                if !delta.trim().is_empty() {
++                    voice.dictation_watch = Default::default();
 +                    voice.dictation_retry_used = false;
 +                }
 +                if std::mem::take(&mut voice.dictation_new_segment) {
@@ -1272,7 +1323,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive
              && !self.realtime_conversation.recover_late_transcripts
          {
-@@ -1460,6 +1576,68 @@ impl ChatWidget {
+@@ -1460,6 +1583,71 @@ impl ChatWidget {
      }
 
      pub(super) fn on_realtime_transcript_done(&mut self, role: String, mut text: String) {
@@ -1284,10 +1335,13 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
 +            {
 +                let voice = &mut self.realtime_conversation;
 +                if !text.trim().is_empty() {
++                    voice.dictation_watch = Default::default();
 +                    voice.dictation_retry_used = false;
-+                    if voice.dictation_retired_partial.as_deref().is_some_and(|partial| {
-+                        dictation_prefix_end(&text, partial).is_some()
-+                    }) {
++                    if voice
++                        .dictation_retired_partial
++                        .as_deref()
++                        .is_some_and(|partial| dictation_prefix_end(&text, partial).is_some())
++                    {
 +                        voice.dictation_retired_partial = None;
 +                        return;
 +                    }
@@ -1341,7 +1395,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if matches!(
              self.realtime_conversation.phase,
              RealtimeConversationPhase::Inactive | RealtimeConversationPhase::Stopping
-@@ -1690,6 +1868,12 @@ impl ChatWidget {
+@@ -1690,6 +1878,12 @@ impl ChatWidget {
      }
 
      fn finish_realtime_partial_transcripts(&mut self) {
@@ -1354,7 +1408,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if let Some((role, text)) = self.realtime_conversation.interleaved_transcript.take() {
              self.realtime_conversation.interleaved_transcript_cell = None;
              self.on_realtime_transcript_done(role, text);
-@@ -1758,10 +1942,22 @@ impl ChatWidget {
+@@ -1758,10 +1952,22 @@ impl ChatWidget {
          {
              self.record_realtime_failure(cause);
          }
@@ -1377,7 +1431,12 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
      pub(super) fn on_realtime_conversation_closed(&mut self, reason: Option<String>) {
          self.stop_if_session_locked();
          if self.realtime_conversation.phase == RealtimeConversationPhase::Inactive {
-@@ -1777,6 +1973,10 @@ impl ChatWidget {
+@@ -1773,10 +1979,15 @@ impl ChatWidget {
+         }
+         let retry_after_stop =
+             self.realtime_conversation.startup_retry == StartupRetry::WaitingForStop;
++        let retry_stalled = retry_after_stop && self.realtime_conversation.dictation_retry_used;
+         let retry_after_early_close = self.realtime_conversation.phase
              == RealtimeConversationPhase::Starting
              && self.realtime_conversation.startup_retry == StartupRetry::Available
              && reason.as_deref() == Some("transport_closed");
@@ -1388,7 +1447,7 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
          if self.realtime_conversation.phase == RealtimeConversationPhase::Stopping
              && reason.as_deref() != Some("requested")
          {
-@@ -1787,8 +1987,10 @@ impl ChatWidget {
+@@ -1787,8 +1998,10 @@ impl ChatWidget {
          self.restore_all_undelivered_realtime_speech();
          self.finish_realtime_partial_transcripts();
          let muted = self.realtime_conversation.microphone_muted;
@@ -1400,17 +1459,17 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
              thread_id.filter(|id| Some(*id) == self.thread_id())
          } else {
              None
-@@ -1813,6 +2015,9 @@ impl ChatWidget {
+@@ -1813,6 +2026,9 @@ impl ChatWidget {
              // The old backend is closed. A late peer result belongs to its attempt ID.
              self.realtime_conversation.startup_retry = StartupRetry::Used;
              self.realtime_conversation.microphone_muted = muted;
 +            self.realtime_conversation.dictation = dictation;
-+            self.realtime_conversation.dictation_retry_used = retry_dictation;
++            self.realtime_conversation.dictation_retry_used = retry_dictation || retry_stalled;
 +            self.realtime_conversation.speaker_muted = speaker_muted;
              if retry_after_early_close {
                  self.add_info_message(
                      "Voice connection closed during startup. Retrying once.".into(),
-@@ -1826,7 +2031,11 @@ impl ChatWidget {
+@@ -1826,7 +2042,11 @@ impl ChatWidget {
              && reason != "error"
              && !(failed && reason == "requested")
          {
@@ -1424,11 +1483,61 @@ index 1a11d4cb85f49e9ff05c0e66bde5a30aa159778f..04fdf5f84888982fad7bbe7d01ed2728
                  self.add_realtime_error(message);
              } else {
 diff --git a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
-index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b413daf36a 100644
+index e299500840cff2ae9413f24b42a5ac616f1d692d..22d1cbfb69a70d991f4763621e814dd4f3c5cebd 100644
 --- a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
-@@ -28,6 +28,9 @@ impl ChatWidget {
+@@ -3,6 +3,37 @@
+
+ use super::*;
+
++const DICTATION_WINDOW: Duration = Duration::from_secs(6);
++
++#[derive(Default)]
++pub(super) struct DictationWatch {
++    since: Option<Instant>,
++    audible: VecDeque<Instant>,
++}
++
++impl DictationWatch {
++    fn stalled(&mut self, now: Instant, level: usize) -> bool {
++        while self
++            .audible
++            .front()
++            .is_some_and(|t| now.duration_since(*t) > DICTATION_WINDOW)
++        {
++            self.audible.pop_front();
++        }
++        if self.audible.is_empty() {
++            self.since = None;
++        }
++        // Count actual meter samples, never extrapolate a single peak over a stalled UI.
++        if level >= 2 {
++            self.since.get_or_insert(now);
++            self.audible.push_back(now);
++        }
++        self.since
++            .is_some_and(|t| now.duration_since(t) >= DICTATION_WINDOW)
++            && self.audible.len() as u128 * MICROPHONE_METER_INTERVAL.as_millis() >= 3_000
++    }
++}
++
+ impl ChatWidget {
+     pub(crate) fn toggle_realtime_microphone(&mut self) {
+         let muted = !self.realtime_conversation.microphone_muted;
+@@ -20,14 +51,20 @@ impl ChatWidget {
+                 self.on_realtime_error(message, cause);
+                 return;
+             }
+-        } else if self.realtime_conversation.phase != RealtimeConversationPhase::Starting {
++        } else if self.realtime_conversation.phase != RealtimeConversationPhase::Starting
++            && !(self.realtime_conversation.dictation && self.realtime_retry_cleanup_pending())
++        {
+             self.add_realtime_error("Start voice mode before muting the microphone.".to_string());
+             return;
+         }
+
          self.realtime_conversation.microphone_muted = muted;
++        self.realtime_conversation.dictation_watch = Default::default();
          self.realtime_conversation.microphone_level = 0;
          self.realtime_conversation.microphone_intensity = 0;
 +        if self.realtime_conversation.dictation && !muted {
@@ -1437,7 +1546,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          if muted {
              self.realtime_conversation.microphone_history = VoiceAmplitudeHistory::default();
              for (microphone, _) in &mut self.realtime_conversation.audio_meter_history {
-@@ -59,6 +62,19 @@ impl ChatWidget {
+@@ -59,6 +96,19 @@ impl ChatWidget {
              }
      }
 
@@ -1457,7 +1566,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
      pub(super) fn release_realtime_speaker(&mut self) {
          let acknowledged = self
              .realtime_conversation
-@@ -66,9 +82,7 @@ impl ChatWidget {
+@@ -66,9 +116,7 @@ impl ChatWidget {
              .take()
              .is_some();
          self.realtime_conversation.speaker_suppression_generation = None;
@@ -1468,7 +1577,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          if acknowledged {
              self.update_realtime_footer();
          }
-@@ -110,8 +124,17 @@ impl ChatWidget {
+@@ -110,8 +158,17 @@ impl ChatWidget {
      pub(super) fn suppress_realtime_speaker(&mut self) {
          self.realtime_conversation.speaker_suppression_generation =
              Some(self.realtime_conversation.input_generation);
@@ -1487,7 +1596,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          }
          self.realtime_conversation.speaker_level = 0;
          self.realtime_conversation.speaker_intensity = 0;
-@@ -119,7 +142,6 @@ impl ChatWidget {
+@@ -119,7 +176,6 @@ impl ChatWidget {
              *speaker = 0;
          }
          self.realtime_conversation.speaker_active_until = None;
@@ -1495,7 +1604,34 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
      }
 
      pub(super) fn resume_realtime_speaker_for(&mut self, role: &str, text: &str) {
-@@ -252,7 +274,17 @@ impl ChatWidget {
+@@ -182,6 +238,26 @@ impl ChatWidget {
+             microphone_peak
+         };
+         let microphone_level = audio_meter_level(microphone_peak);
++        let voice = &mut self.realtime_conversation;
++        if voice.dictation
++            && voice.phase == RealtimeConversationPhase::Active
++            && !voice.microphone_muted
++            && let Some(thread_id) = voice.thread_id
++            && voice.dictation_watch.stalled(now, microphone_level)
++        {
++            if voice.dictation_retry_used {
++                self.on_realtime_error(
++                    "Dictation still has microphone activity but no text. Draft kept.".into(),
++                    RealtimeFailureCause::Backend,
++                );
++            } else {
++                voice.dictation_retry_used = true;
++                self.bottom_pane.set_voice_strip(None);
++                self.retry_realtime_after_stop(thread_id,
++                    "Microphone activity but no text. Reconnecting dictation. Check the last phrase.");
++            }
++            return;
++        }
+         let speaker_level = audio_meter_level(speaker_peak);
+         let microphone_intensity = audio_meter_intensity(microphone_peak);
+         let speaker_intensity = audio_meter_intensity(speaker_peak);
+@@ -252,7 +328,17 @@ impl ChatWidget {
          }
 
          let activity = if self.realtime_conversation.phase == RealtimeConversationPhase::Starting {
@@ -1514,7 +1650,7 @@ index e299500840cff2ae9413f24b42a5ac616f1d692d..9222050c3f7f72a770425dedd9f893b4
          } else if self.realtime_conversation.microphone_muted {
              "muted"
          } else if self
-@@ -273,6 +305,10 @@ impl ChatWidget {
+@@ -273,6 +359,10 @@ impl ChatWidget {
          };
          self.bottom_pane.set_voice_strip(Some(VoiceStripState {
              mute_hint: self.chat_keymap.voice_mute_hint(),
@@ -1886,13 +2022,93 @@ index 7a3b2a04ec599d31d318cb5d58322a87f99528e6..531f37b9c20a797a63c417f5fc1663d4
  async fn typed_turn_remains_a_normal_text_response_while_voice_is_active() {
      let (mut chat, _sender, mut events, mut ops) = make_chatwidget_manual_with_sender().await;
 diff --git a/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs b/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs
-index 8ff6abc22136e467b0ac07ad445eb417a28cc2e9..b6a8baf44de789b670228ae56be7bba89e90a21f 100644
+index 8ff6abc22136e467b0ac07ad445eb417a28cc2e9..3971a186f239adb5a2c300bbac6c0aefb85e272f 100644
 --- a/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs
 +++ b/codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs
-@@ -264,6 +264,75 @@ async fn voice_becomes_active_only_after_backend_and_current_peer_are_ready() {
+@@ -264,6 +264,155 @@ async fn voice_becomes_active_only_after_backend_and_current_peer_are_ready() {
      );
  }
 
++#[tokio::test]
++async fn dictation_stall_retries_once_and_keeps_the_draft() {
++    use std::time::{Duration, Instant};
++    let (mut chat, _sender, mut events, mut ops) = make_chatwidget_manual_with_sender().await;
++    let thread_id = activate_voice(&mut chat);
++    chat.realtime_conversation.dictation = true;
++    chat.realtime_conversation.session_lock = Some(SessionLock::observe(
++        thread_id,
++        chat.app_event_tx.clone(),
++        std::future::pending(),
++    ));
++    chat.on_realtime_transcript_delta("user".into(), "сохрани текст".into());
++    let start = Instant::now();
++    for tick in 0..60 {
++        chat.refresh_realtime_audio_meters(start + Duration::from_millis(tick * 100), || (4096, 0));
++    }
++    assert!(ops.try_recv().is_err());
++    chat.refresh_realtime_audio_meters(start + Duration::from_secs(6), || (4096, 0));
++    assert!(
++        matches!(ops.try_recv().unwrap(), AppCommand::RealtimeConversationStop { thread_id: id } if id == thread_id)
++    );
++    assert!(chat.realtime_retry_cleanup_pending());
++    chat.toggle_realtime_microphone();
++    assert!(chat.realtime_conversation.microphone_muted);
++    assert!(ops.try_recv().is_err());
++    chat.on_realtime_conversation_closed(Some("requested".into()));
++    assert!(chat.realtime_conversation.dictation_retry_used);
++    assert!(chat.realtime_conversation.microphone_muted);
++    chat.toggle_realtime_microphone();
++    assert!(!chat.realtime_conversation.microphone_muted);
++    assert_eq!(
++        chat.realtime_conversation.phase,
++        RealtimeConversationPhase::Starting
++    );
++    chat.on_realtime_conversation_started();
++    chat.on_realtime_webrtc_connected(chat.realtime_conversation.attempt_id, Ok(()));
++    for tick in 0..=60 {
++        chat.refresh_realtime_audio_meters(
++            start + Duration::from_millis(7000 + tick * 100),
++            || (4096, 0),
++        );
++    }
++    assert_eq!(
++        chat.realtime_conversation.phase,
++        RealtimeConversationPhase::Inactive
++    );
++    assert_eq!(chat.bottom_pane.composer_text(), "сохрани текст");
++    commit_realtime_history_events(&mut chat, &mut events);
++    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
++        matches!(event, AppEvent::InsertHistoryCell(cell) if cell.transcript_lines(80)
++            .iter().any(|line| line.to_string().contains("f9 to restart dictation")))
++    }));
++}
++
++#[tokio::test]
++async fn dictation_stall_ignores_voice_mute_noise_and_progress() {
++    use std::time::{Duration, Instant};
++    let (mut chat, _sender, _events, mut ops) = make_chatwidget_manual_with_sender().await;
++    activate_voice(&mut chat);
++    let start = Instant::now();
++    for tick in 0..400 {
++        chat.realtime_conversation.dictation = tick >= 80;
++        chat.realtime_conversation.microphone_muted = (80..160).contains(&tick);
++        if tick == 270 || tick == 320 || tick == 370 {
++            chat.on_realtime_transcript_delta("user".into(), " текст".into());
++        }
++        let peak = if (160..240).contains(&tick) && (tick >= 180 || tick % 5 != 0) {
++            0
++        } else {
++            4096
++        };
++        chat.refresh_realtime_audio_meters(start + Duration::from_millis(tick * 100), || (peak, 0));
++    }
++    assert!(ops.try_recv().is_err());
++    assert_eq!(
++        chat.realtime_conversation.phase,
++        RealtimeConversationPhase::Active
++    );
++}
++
 +#[tokio::test]
 +async fn dictation_restores_capture_once_without_losing_the_draft() {
 +    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

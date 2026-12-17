@@ -98,12 +98,16 @@ if (opt.agent === 'antigravity' && opt.sandbox === 'read-only' && ['auto', 'acce
 if (opt.agent === 'codex') opt.mode ??= 'default';
 fs.mkdirSync(inbox, { recursive: true });
 if (opt.resume && (previous?.agent !== opt.agent || !(opt.agent === 'codex' ? previous?.threadId : previous?.sessionId))) throw Error('Cannot resume: no saved threadId/sessionId');
-if (previous?.agent === 'codex' && previous.threadId && !/^[\w-]+$/.test(previous.threadId)) throw Error('Invalid saved thread ID');
+if (opt.resume && opt.agent === 'codex' && !/^[\w-]+$/.test(previous.threadId)) throw Error('Invalid saved thread ID');
 if (previous?.pid && previous.pid !== process.pid && !['done', 'error'].includes(previous.status)) {
   let live = true; try { process.kill(previous.pid, 0); } catch (error) { if (error.code === 'ESRCH') live = false; }
   if (live) throw Error('Broker state is owned by a live process');
 }
-const state = { ...(previous?.agent === opt.agent ? previous : {}), agent: opt.agent, status: 'starting', turns: previous?.agent === opt.agent ? previous.turns || 0 : 0, pid: process.pid };
+if (!opt.resume && previous && fs.readdirSync(inbox).some(name => !name.startsWith('.'))) {
+  throw Error('Previous worker has pending inbox messages. Use --resume or choose a different --name.');
+}
+// Turn numbers address the append-only NAME.history.md even across fresh launches.
+const state = { ...(opt.resume ? previous : {}), agent: opt.agent, status: 'starting', turns: previous?.turns || 0, pid: process.pid };
 state.platform = process.platform;
 state.connector = opt.connector;
 state.launch = { agent: opt.agent, connector: opt.connector, cwd: opt.cwd, model: opt.model, effort: opt.effort, mode: opt.mode, sandbox: opt.sandbox,
