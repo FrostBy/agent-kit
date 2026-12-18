@@ -11,6 +11,21 @@ def windows_path(value):
     return subprocess.check_output(['wslpath', '-w', value], text=True).rstrip('\n')
 
 
+def local_output(output):
+    file = output.pop('sessionSyncWindowsFile', None)
+    if file:
+        local = subprocess.check_output(['wslpath', '-u', file], text=True).rstrip('\n')
+        with open(local, 'rb') as saved:
+            if not saved.read(1):
+                raise ValueError('Empty session handoff')
+        hook = output['hookSpecificOutput']
+        text = hook['additionalContext'].replace(file, local, 1)
+        if local not in text or len(text.encode('utf-16-le')) > 20000:
+            raise ValueError('Invalid session handoff path or preview length')
+        hook['additionalContext'] = text
+    return output
+
+
 def interactive_claude():
     pid = os.getppid()
     identity = None
@@ -49,8 +64,12 @@ def main():
     entries = [entry for entry in env.get('WSLENV', '').split(':') if entry and entry.split('/')[0] not in keys]
     env['WSLENV'] = ':'.join([*entries, *(key + '/w' for key in keys)])
     script = windows_path(str(Path(__file__).with_name('sync.js').absolute()))
-    return subprocess.run([sys.argv[1], script, 'hook', 'claude', identity],
-                          env=env, input=json.dumps(event).encode()).returncode
+    result = subprocess.run([sys.argv[1], script, 'hook', 'claude', identity],
+                            env=env, input=json.dumps(event).encode(), stdout=subprocess.PIPE)
+    if result.returncode or not result.stdout.strip():
+        return result.returncode
+    print(json.dumps(local_output(json.loads(result.stdout))))
+    return 0
 
 
 if __name__ == '__main__':

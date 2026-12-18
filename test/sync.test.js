@@ -807,7 +807,29 @@ test('a Claude export retains the full Codex compact and adds only the tail that
   }
 });
 
-test('Claude sends one block with preview ACK; Codex keeps acknowledged chunks', async t => {
+test('a WSL Claude hook exposes a readable full handoff and retries if the file is missing', async t => {
+  const f = await fixture(t);
+  await fs.writeFile(f.file, jsonl([c(f.id, 'initial seed')]));
+  await hook('claude', f.input(), f.config, opts);
+  const p = await f.pair();
+  const input = f.input('claude', p.claude, 'UserPromptSubmit');
+  const message = 'start ' + 'обсуждение '.repeat(1300) + ' final reply';
+  await f.append(p.codex.file, [x(message)]);
+  let file;
+  const options = { ...opts, onClaudeFile: value => { file = value; } };
+  const first = await hook('claude', input, f.config, options);
+  assert(first.hookSpecificOutput.additionalContext.includes(file));
+  assert((await fs.readFile(file, 'utf8')).includes(message));
+  await fs.unlink(file);
+  assert.deepEqual(await hook('claude', input, f.config, options), first);
+  assert((await fs.readFile(file, 'utf8')).includes(message));
+  await fs.writeFile(file, 'different content');
+  await assert.rejects(hook('claude', input, f.config, options), { code: 'EEXIST' });
+  assert.equal(await fs.readFile(file, 'utf8'), 'different content');
+  assert.equal((await f.pair()).claude.pending.length, 1);
+});
+
+test('Claude saves large handoffs outside projects before preview ACK; Codex keeps acknowledged chunks', async t => {
   const { LIMITS } = require('../src/sync/delivery');
   for (const target of ['claude', 'codex']) {
     const f = await fixture(t);
@@ -826,9 +848,15 @@ test('Claude sends one block with preview ACK; Codex keeps acknowledged chunks',
       assert(text.startsWith('[session-sync:v2:'));
       assert(Buffer.byteLength(text) <= Math.min(LIMITS[target], f.config.contextTokens * 4));
       if (target === 'claude') {
-        assert(text.length > 10000);
+        assert(text.length <= 10000);
         assert.equal((text.match(/\[session-sync:v2:/g) || []).length, 1);
-        assert.match(text.slice(0, 2000), /^\[session-sync:v2:[a-f0-9]{64}\]\nFull paired-session context follows; if this is a preview, read the saved file path given by Claude Code before answering/);
+        const file = text.split('\n')[2];
+        assert.equal(path.dirname(file), await fs.realpath(f.config.stateDir));
+        assert.match(path.basename(file), /^handoff-[a-f0-9]{64}\.txt$/);
+        const full = await fs.readFile(file, 'utf8');
+        assert(full.includes(summary));
+        assert.match(full, /FRESH-END$/);
+        assert.match(text, /FRESH-END$/);
         assert.match(text.slice(0, 2000), /Latest paired-session messages[\s\S]*FRESH-END/, 'preview must carry the newest messages');
       }
       assert(!text.includes('\uFFFD')); joined += text;
@@ -848,7 +876,12 @@ test('Claude sends one block with preview ACK; Codex keeps acknowledged chunks',
     output = await hook(target, input, f.config, opts); joined = ''; chunks = 0;
     while (output) {
       const text = output.hookSpecificOutput.additionalContext; assert(Buffer.byteLength(text) <= LIMITS[target]); joined += text;
-      if (target === 'claude') { assert.equal((text.match(/\[session-sync:v2:/g) || []).length, 1); assert.match(text.slice(0, 2000), /LAST-PENDING/); }
+      if (target === 'claude') {
+        assert(text.length <= 10000);
+        assert.equal((text.match(/\[session-sync:v2:/g) || []).length, 1);
+        assert.match(text.slice(0, 2000), /LAST-PENDING/);
+        assert((await fs.readFile(text.split('\n')[2], 'utf8')).includes(delta));
+      }
       await f.append(p[target].file, target === 'claude' ? [c(p[target].id, text.slice(0, 2000), { isMeta: true })]
         : [{ type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text }] } }]);
       output = await hook(target, input, f.config, opts); assert(++chunks < 25);

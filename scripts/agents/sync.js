@@ -14,9 +14,11 @@ async function main() {
   let stdin = '';
   for await (const chunk of process.stdin) stdin += chunk;
   // Only the WSL launcher can inspect the Linux Claude parent process.
+  let handoff;
   const options = kind === 'claude' && process.platform === 'win32' && /^wsl:\d+:\d+$/.test(identity)
-    ? { cliIdentity: identity, interactive: async () => true } : undefined;
+    ? { cliIdentity: identity, interactive: async () => true, onClaudeFile: file => { handoff = file; } } : undefined;
   const output = await hook(kind, JSON.parse(stdin), undefined, options);
+  if (handoff && output) output.sessionSyncWindowsFile = handoff;
   if (output) process.stdout.write(JSON.stringify(output) + '\n');
 }
 main().catch(error => { console.error(`session-sync: ${error.message}`); process.exitCode = 1; });

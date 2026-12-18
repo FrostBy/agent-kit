@@ -2,11 +2,10 @@
 const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const MARK = '[session-sync:v2:';
-// Claude persists large hook output to a file; Codex: ceil(UTF-8 bytes / 4) <= 16,000 tokens.
+// Claude handoffs are saved before the hook returns. Codex: ceil(UTF-8 bytes / 4) <= 16,000 tokens.
 const LIMITS = { claude: Infinity, codex: 64000, antigravity: Infinity };
 const hash = text => createHash('sha256').update(text).digest('hex');
-// Claude shows a 2,000-character preview of saved hook output and may answer without opening the file,
-// so the newest messages lead the block.
+// Keep recent messages visible even when the file reader limits its first page.
 const LATEST = 1400;
 const entry = e => `(${e.origin || 'sync'}/${e.role})\n${e.text}`;
 function latest(entries) {
@@ -16,7 +15,7 @@ function latest(entries) {
     if (size + text.length > LATEST) text = '…' + text.slice(-(LATEST - size)).replace(/^[\uDC00-\uDFFF]/, '');
     parts.unshift(text); size += text.length + 2;
   }
-  return parts.length ? `Latest paired-session messages (newest last; the full context follows):\n${parts.join('\n\n')}\n\n` : '';
+  return parts.length ? `Latest paired-session messages (newest last):\n${parts.join('\n\n')}\n\n` : '';
 }
 function chunk(text, position, available) {
   const bytes = Buffer.from(text);
@@ -57,8 +56,7 @@ async function output(kind, endpoint, journal, budget, context) {
   let used = 0;
   async function block(text, identity, position, descriptor) {
     const key = claudeKey || hash(`${identity}:${position}:${limit}`);
-    const prefix = claudeKey && blocks.length ? '' : `${MARK}${key}]\n` + (claudeKey
-      ? 'Full paired-session context follows; if this is a preview, read the saved file path given by Claude Code before answering\n' : '');
+    const prefix = claudeKey && blocks.length ? '' : `${MARK}${key}]\n`;
     const available = limit - used - Buffer.byteLength(prefix) - (blocks.length ? 2 : 0);
     if (available < 128) return false;
     const part = chunk(text, position, available);

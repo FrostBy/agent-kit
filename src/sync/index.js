@@ -32,7 +32,7 @@ function incoming(pair, target, source) {
   endpoint.incoming ||= {};
   return endpoint.incoming[source] ||= { pending: [] };
 }
-async function incomingText(pair, kind, peers, journal, budget) {
+async function incomingText(pair, kind, peers, journal, budget, options = {}) {
   const streams = peers.map(peer => incoming(pair, kind, peer)).filter(endpoint => endpoint.snapshot || endpoint.pending.length);
   const blocks = [];
   const limit = kind === 'claude' ? budget : Math.min(budget, delivery.LIMITS[kind]);
@@ -41,7 +41,30 @@ async function incomingText(pair, kind, peers, journal, budget) {
     const block = await delivery.output(kind, stream, journal, share, context);
     if (block) blocks.push(block);
   }
-  return blocks.join('\n\n');
+  return kind === 'claude' ? claudeHandoff(blocks, path.dirname(journal), options) : blocks.join('\n\n');
+}
+
+async function claudeHandoff(blocks, stateDir, options) {
+  const text = blocks.join('\n\n');
+  if (text.length <= 10000) return text;
+  // Claude's own spill file can be refused when projects/<slug> is a symlink.
+  const file = path.join(await confined(stateDir), 'handoff-' + digest(text) + '.txt');
+  try { await fs.writeFile(file, text, { flag: 'wx', mode: 0o600 }); }
+  catch (error) {
+    if (error.code !== 'EEXIST' || !(await fs.lstat(file)).isFile() || await fs.readFile(file, 'utf8') !== text) throw error;
+  }
+  options.onClaudeFile?.(file);
+  // Every source needs its own acknowledgement even when they share one file.
+  const marks = blocks.map(block => block.split('\n', 1)[0]).join('\n');
+  const header = marks + '\nRead the complete paired-session context before answering. Use successive Read offsets until EOF. File:\n' + file + '\n';
+  const size = Math.floor((9800 - header.length) / blocks.length) - 6;
+  if (size < 128) throw Error('Sync handoff path exceeds Claude hook limit');
+  return header + blocks.map(block => {
+    const body = block.slice(block.indexOf('\n') + 1);
+    if (body.length <= size) return body;
+    const head = body.slice(0, Math.min(1600, Math.floor(size / 2))).replace(/[\uD800-\uDBFF]$/, '');
+    return head + '\n…\n' + body.slice(head.length - size).replace(/^[\uDC00-\uDFFF]/, '');
+  }).join('\n\n');
 }
 const same = (a, b) => { const norm = x => process.platform === 'win32' ? path.resolve(x).toLowerCase() : path.resolve(x); return norm(a) === norm(b); };
 const within = (root, child) => { const rel = path.relative(root, child); return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); };
@@ -801,7 +824,7 @@ async function hook(kind, input, config, options = {}) {
       }
       let output = null;
       if (input.hook_event_name !== 'Stop' && !(pair[kind].mirror && !pair[kind].seeded)) {
-        const text = await incomingText(pair, kind, peers(kind), journal, budget);
+        const text = await incomingText(pair, kind, peers(kind), journal, budget, options);
         if (text) output = isAgy ? { injectSteps: [{ userMessage: text }] }
           : { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: text } };
       }
